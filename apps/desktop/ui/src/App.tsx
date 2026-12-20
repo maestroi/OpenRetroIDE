@@ -16,7 +16,10 @@ import {
 type ProjectFile = { path: string; content: string };
 type ProjectPayload = {
   root: string;
-  manifest: { project: { name: string; platform: string; architecture: string } };
+  manifest: {
+    project: { name: string; platform: string; architecture: string };
+    build: { sources: string[]; output: string };
+  };
   files: ProjectFile[];
 };
 type SessionCreated = { session_id: string; info: SessionInfo };
@@ -268,7 +271,7 @@ export default function App() {
       setSavedContents(contents);
       setDirty(new Set());
       setExpandedFolders(new Set(collectFolderKeys(buildTree(p.files))));
-      const first = p.files[0]?.path ?? null;
+      const first = p.manifest.build?.sources?.[0] ?? p.files[0]?.path ?? null;
       setOpenFiles(first ? [first] : []);
       setActiveFile(first);
       setDiagnostics([]);

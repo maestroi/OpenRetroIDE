@@ -152,6 +152,50 @@ impl Project {
         })
     }
 
+    /// List files inside the project root for the IDE explorer. Generated
+    /// output, VCS data and dependency directories are skipped.
+    pub fn list_files(&self) -> Result<Vec<String>, ProjectError> {
+        let mut out = Vec::new();
+        self.walk_files(&self.root, &self.root, &mut out)?;
+        out.sort();
+        Ok(out)
+    }
+
+    fn walk_files(
+        &self,
+        dir: &Path,
+        root: &Path,
+        out: &mut Vec<String>,
+    ) -> Result<(), ProjectError> {
+        let entries = std::fs::read_dir(dir).map_err(|e| ProjectError::Io {
+            path: dir.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| ProjectError::Io {
+                path: dir.to_path_buf(),
+                message: e.to_string(),
+            })?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if matches!(
+                    name.as_str(),
+                    ".git" | "target" | "node_modules" | "build" | "dist"
+                ) {
+                    continue;
+                }
+                self.walk_files(&path, root, out)?;
+            } else if path.is_file() {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    let text = relative.to_string_lossy().replace('\\', "/");
+                    out.push(text);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn write_file(&self, relative: &str, bytes: &[u8]) -> Result<(), ProjectError> {
         let path = self.resolve(relative)?;
         if let Some(parent) = path.parent() {
@@ -350,6 +394,28 @@ mod tests {
         let input = project.build_input().unwrap();
         assert_eq!(input.platform.as_str(), "chip8");
         assert_eq!(input.sources.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_project_files_and_skips_build_output() {
+        let dir =
+            std::env::temp_dir().join(format!("retro-project-list-test-{}", uuid::Uuid::new_v4()));
+        write_project(
+            &dir,
+            &sample_manifest(),
+            &BTreeMap::from([("src/main.asm".into(), b"CLS\n".to_vec())]),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        std::fs::write(dir.join("build/ignored.bin"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"notes").unwrap();
+        let project = Project::open(&dir).unwrap();
+        let files = project.list_files().unwrap();
+        assert!(files.contains(&"retroide.toml".to_string()));
+        assert!(files.contains(&"src/main.asm".to_string()));
+        assert!(files.contains(&"notes.txt".to_string()));
+        assert!(!files.iter().any(|f| f.starts_with("build/")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -355,7 +355,18 @@ fn platforms(state: tauri::State<AppState>) -> Value {
 #[tauri::command]
 fn open_project(_state: tauri::State<AppState>, path: String) -> Result<Value, String> {
     let project = Project::open(&path).map_err(err)?;
-    let files = project.read_source_files().map_err(err)?;
+    let mut files = Vec::new();
+    for relative in project.list_files().map_err(err)? {
+        let Ok(bytes) = project.read_file(&relative) else {
+            continue;
+        };
+        if bytes.len() > 512 * 1024 {
+            continue;
+        }
+        if let Ok(content) = String::from_utf8(bytes) {
+            files.push(json!({"path": relative, "content": content}));
+        }
+    }
     Ok(json!({
         "root": project.root().display().to_string(),
         "manifest": project.manifest(),
