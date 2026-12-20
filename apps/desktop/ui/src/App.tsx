@@ -420,24 +420,36 @@ export default function App() {
     try {
       const raw = await invoke<ArrayBuffer | number[]>("session_frame", { sessionId: sid });
       const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw);
-      const width = 64;
-      const height = 32;
-      const scale = 8;
+      const display = sessionInfo?.capabilities.display;
+      const width = display?.width ?? 64;
+      const height = display?.height ?? 32;
+      const format = display?.format ?? "Mono1";
+      const scale = Math.max(1, Math.min(8, Math.floor(512 / Math.max(width, height))));
       canvas.width = width * scale;
       canvas.height = height * scale;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.fillStyle = "#071018";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = "#7fe6ff";
-      for (let i = 0; i < width * height; i++) {
-        const lit = (bytes[i >> 3] ?? 0) & (0x80 >> (i % 8));
-        if (lit) ctx.fillRect((i % width) * scale, Math.floor(i / width) * scale, scale, scale);
+      if (format === "Mono1") {
+        ctx.fillStyle = "#7fe6ff";
+        for (let i = 0; i < width * height; i++) {
+          const lit = ((bytes[i >> 3] ?? 0) & (0x80 >> (i % 8))) !== 0;
+          if (lit) ctx.fillRect((i % width) * scale, Math.floor(i / width) * scale, scale, scale);
+        }
+      } else if (format === "Rgb8") {
+        for (let i = 0; i < width * height; i++) {
+          const r = bytes[i * 3] ?? 0;
+          const g = bytes[i * 3 + 1] ?? 0;
+          const b = bytes[i * 3 + 2] ?? 0;
+          ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+          ctx.fillRect((i % width) * scale, Math.floor(i / width) * scale, scale, scale);
+        }
       }
     } catch {
       // No framebuffer (e.g. CP/M terminal session).
     }
-  }, []);
+  }, [sessionInfo]);
 
   const pollEvents = useCallback(async () => {
     const sid = sessionRef.current;
