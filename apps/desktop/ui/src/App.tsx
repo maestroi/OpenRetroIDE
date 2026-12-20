@@ -195,6 +195,7 @@ export default function App() {
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const sessionRef = useRef<string | null>(null);
+  const sessionStaleRef = useRef(true);
 
   const tree = useMemo(() => (project ? buildTree(project.files) : []), [project]);
 
@@ -275,6 +276,7 @@ export default function App() {
       setOpenFiles(first ? [first] : []);
       setActiveFile(first);
       setDiagnostics([]);
+      sessionStaleRef.current = true;
       setStatus(`Opened ${p.manifest.project.name}`);
       appendOutput(`Opened project ${p.root}`);
     } catch (e) {
@@ -328,6 +330,7 @@ export default function App() {
         next.delete(activeFile);
         return next;
       });
+      if (sessionRef.current) sessionStaleRef.current = true;
       setStatus(`Saved ${activeFile}`);
       appendOutput(`Saved ${activeFile}`);
     } catch (e) {
@@ -336,12 +339,36 @@ export default function App() {
     }
   }, [activeFile, appendOutput, fileContents, project, projectPath]);
 
+  const saveDirtyFiles = useCallback(async (): Promise<boolean> => {
+    if (!project) return false;
+    const files = Array.from(dirty);
+    if (files.length === 0) return true;
+    try {
+      for (const file of files) {
+        const content = fileContents[file] ?? "";
+        await invoke("save_file", { path: projectPath, file, content });
+        setSavedContents((prev) => ({ ...prev, [file]: content }));
+        appendOutput(`Saved ${file}`);
+      }
+      setDirty(new Set());
+      if (sessionRef.current) sessionStaleRef.current = true;
+      setStatus(`Saved ${files.length} file(s)`);
+      return true;
+    } catch (e) {
+      setStatus(String(e));
+      appendOutput(`Save failed: ${e}`);
+      return false;
+    }
+  }, [appendOutput, dirty, fileContents, project, projectPath]);
+
   const build = useCallback(async () => {
+    if (!(await saveDirtyFiles())) return false;
     appendOutput(`Build ${projectPath}`);
     try {
       const out = await invoke<BuildResult>("build_project", { path: projectPath });
       setDiagnostics(out.diagnostics);
       if (out.ok) {
+        if (sessionRef.current) sessionStaleRef.current = true;
         setStatus(`Built ${out.artifact} (${out.bytes} bytes)`);
         appendOutput(`Built ${out.artifact} (${out.bytes} bytes)`);
         if (out.stdout.trim()) appendOutput(out.stdout.trim());
@@ -360,7 +387,7 @@ export default function App() {
       appendOutput(`Build error: ${e}`);
       return false;
     }
-  }, [appendOutput, projectPath]);
+  }, [appendOutput, projectPath, saveDirtyFiles]);
 
   const refreshDebug = useCallback(async () => {
     const sid = sessionRef.current;
@@ -463,21 +490,37 @@ export default function App() {
 
   const createSessionInternal = useCallback(
     async (forceNew: boolean): Promise<string | null> => {
-      if (!forceNew && sessionRef.current) return sessionRef.current;
+      if (!forceNew && sessionRef.current && !sessionStaleRef.current) {
+        return sessionRef.current;
+      }
       const ok = await build();
       if (!ok) return null;
+      const previous = sessionRef.current;
+      if (previous) {
+        try {
+          await invoke("session_terminate", { sessionId: previous });
+        } catch {
+          // The previous session may already be gone; a fresh session is still created.
+        }
+        sessionRef.current = null;
+        setSessionId(null);
+        setSessionInfo(null);
+        setRegisters(null);
+        setDisassembly(null);
+      }
       try {
         const created = await invoke<SessionCreated>("create_session", {
           path: projectPath,
           clockMode: "unrestricted",
         });
-        setSessionId(created.session_id);
         sessionRef.current = created.session_id;
+        sessionStaleRef.current = false;
+        setSessionId(created.session_id);
         setSessionInfo(created.info);
         setDebugLines([]);
         terminalRef.current?.clear();
         setStatus(`Session ${created.session_id.slice(0, 8)} ready`);
-        appendOutput(`Session ${created.session_id} created`);
+        appendOutput(`Session ${created.session_id} created from current source`);
         await refreshDebug();
         await drawFrame();
         return created.session_id;
@@ -512,6 +555,7 @@ export default function App() {
         const attached = await invoke<SessionCreated>("attach_session", { sessionId: sid });
         setSessionId(attached.session_id);
         sessionRef.current = attached.session_id;
+        sessionStaleRef.current = false;
         setSessionInfo(attached.info);
         setDebugLines([`Attached to ${attached.session_id} as observer`]);
         terminalRef.current?.clear();
@@ -544,9 +588,9 @@ export default function App() {
 
   const run = useCallback(
     async (mode: "until_breakpoint" | "for_cycles", cycles = 1000) => {
-      const sid = await ensureSession();
+      const sid = await createSessionInternal(true);
       if (!sid) return;
-      setStatus("Running…");
+      setStatus("Running current source…");
       try {
         const result = await invoke<any>("session_run", {
           sessionId: sid,
@@ -566,7 +610,7 @@ export default function App() {
         setStatus(String(e));
       }
     },
-    [appendDebug, drawFrame, ensureSession, pollEvents, refreshDebug],
+    [appendDebug, createSessionInternal, drawFrame, pollEvents, refreshDebug],
   );
 
   const setBreakpoint = useCallback(async () => {
