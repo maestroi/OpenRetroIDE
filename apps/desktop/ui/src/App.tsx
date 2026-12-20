@@ -158,6 +158,13 @@ function registerRetroAssembly(monaco: any) {
   }
 }
 
+const EXAMPLES = [
+  { label: "CHIP-8", path: "examples/chip8/graphics" },
+  { label: "CP/M 8080", path: "examples/cpm/hello" },
+  { label: "CP/M Z80", path: "examples/cpm/hello-z80" },
+  { label: "ZX Spectrum", path: "examples/zx-spectrum/border" },
+] as const;
+
 const basename = (path: string) => path.split("/").pop() ?? path;
 const parseNum = (text: string): number => {
   const t = text.trim();
@@ -262,9 +269,10 @@ export default function App() {
     setDebugLines((prev) => [...prev.slice(-250), line]);
   }, []);
 
-  const openProject = useCallback(async () => {
+  const openProjectAt = useCallback(async (path: string) => {
+    setProjectPath(path);
     try {
-      const p = await invoke<ProjectPayload>("open_project", { path: projectPath });
+      const p = await invoke<ProjectPayload>("open_project", { path });
       setProject(p);
       const contents: Record<string, string> = {};
       for (const file of p.files) contents[file.path] = file.content;
@@ -283,7 +291,9 @@ export default function App() {
       setStatus(String(e));
       appendOutput(`Open failed: ${e}`);
     }
-  }, [appendOutput, projectPath]);
+  }, [appendOutput]);
+
+  const openProject = useCallback(() => openProjectAt(projectPath), [openProjectAt, projectPath]);
 
   const openFile = useCallback((path: string) => {
     setOpenFiles((prev) => (prev.includes(path) ? prev : [...prev, path]));
@@ -824,7 +834,7 @@ export default function App() {
             ) : (
               <div className="empty small">
                 <p>No folder open.</p>
-                <p className="muted">Enter a project path and choose Open. Example: <code>examples/chip8/graphics</code></p>
+                <p className="muted">Enter a project path and choose Open. Try <code>examples/cpm/hello-z80</code> or <code>examples/zx-spectrum/border</code>.</p>
               </div>
             )}
           </div>
@@ -912,10 +922,23 @@ export default function App() {
               <div className="welcome">
                 <div className="welcome-mark"><Icon name="chip" size={34} /></div>
                 <h1>Open a project to start building</h1>
-                <p>Enter a project directory in the Explorer, or use the default example path above. Build, run and debug CHIP-8 and CP/M projects without leaving this window.</p>
+                <p>Enter a project directory in the Explorer, or start from one of the examples below. Build, run and debug CHIP-8, CP/M 8080/Z80 and ZX Spectrum projects without leaving this window.</p>
                 <div className="welcome-actions">
                   <button className="btn primary" onClick={openProject}><Icon name="files" size={15} /> Open project</button>
                   <span className="muted">Default: examples/chip8/graphics</span>
+                </div>
+                <div className="example-grid" aria-label="Example projects">
+                  {EXAMPLES.map((example) => (
+                    <button
+                      key={example.path}
+                      className="example-card"
+                      onClick={() => void openProjectAt(example.path)}
+                      title={`Open ${example.path}`}
+                    >
+                      <strong>{example.label}</strong>
+                      <code>{example.path}</code>
+                    </button>
+                  ))}
                 </div>
                 <div className="shortcut-grid">
                   <div><kbd>Build</kbd><span>Assemble source and show diagnostics</span></div>
