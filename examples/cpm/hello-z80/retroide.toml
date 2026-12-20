@@ -1,0 +1,14 @@
+manifest_version = 1
+
+[project]
+name = "hello-z80"
+platform = "cpm"
+machine = "cpm-2.2"
+architecture = "z80"
+backend = "qwen8080"
+toolchain = "z80-asm"
+
+[build]
+sources = ["src/main.asm"]
+output = "build/hello.com"
+origin = 256

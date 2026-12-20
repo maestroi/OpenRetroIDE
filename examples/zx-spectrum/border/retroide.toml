@@ -1,0 +1,14 @@
+manifest_version = 1
+
+[project]
+name = "border"
+platform = "zx-spectrum"
+machine = "zx-spectrum-48k"
+architecture = "z80"
+backend = "qwen8080"
+toolchain = "z80-asm"
+
+[build]
+sources = ["src/main.asm"]
+output = "build/border.bin"
+origin = 32768

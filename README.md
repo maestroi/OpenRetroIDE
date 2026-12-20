@@ -24,8 +24,9 @@ are thin clients of the same engine; none of them own emulator state.
 - `crates/retro-conformance` — reusable adapter/toolchain conformance suite.
 - `crates/retro-platform-chip8`, `crates/retro-toolchain-chip8` — OpenChip-8
   adapter and upstream `chip8-asm` adapter.
-- `crates/retro-platform-qwen8080`, `crates/retro-toolchain-qwen8080` —
-  Qwen8080 CP/M adapter and upstream `i8080-asm` adapter.
+- `crates/retro-platform-qwen8080`, `crates/retro-toolchain-qwen8080`,
+  `crates/retro-toolchain-z80` — Qwen8080 CP/M and ZX Spectrum adapter,
+  upstream `i8080-asm` adapter and upstream `z80-asm` adapter.
 - `crates/retro-backends` — feature-gated composition bundle (`chip8`,
   `qwen8080`).
 - `crates/retro-cli` (`retro`) — headless build/run/debug CLI.
@@ -35,7 +36,8 @@ are thin clients of the same engine; none of them own emulator state.
   locally or connected to a running daemon.
 - `apps/desktop` — Tauri 2 host + React/TypeScript UI with Monaco and xterm.js;
   runs in-process or attaches to the same daemon session as MCP.
-- `examples/chip8/*`, `examples/cpm/hello` — original end-to-end projects.
+- `examples/chip8/*`, `examples/cpm/hello`, `examples/cpm/hello-z80`,
+  `examples/zx-spectrum/border` — end-to-end projects.
 
 ## Quick start
 
@@ -47,6 +49,12 @@ cargo run -q -p retro-cli -- run examples/chip8/graphics --frames 1
 # Build and run the original CP/M 8080 example
 cargo run -q -p retro-cli -- build examples/cpm/hello
 cargo run -q -p retro-cli -- run examples/cpm/hello --instructions 2000
+
+# Build and run a CP/M Z80 example and a ZX Spectrum 48K example
+cargo run -q -p retro-cli -- build examples/cpm/hello-z80
+cargo run -q -p retro-cli -- run examples/cpm/hello-z80 --instructions 2000
+cargo run -q -p retro-cli -- build examples/zx-spectrum/border
+cargo run -q -p retro-cli -- run examples/zx-spectrum/border --frames 1 --frame-out /tmp/border.ppm
 
 # Scripted headless debug session
 cargo run -q -p retro-cli -- debug examples/chip8/graphics --script /tmp/debug.script
@@ -61,9 +69,13 @@ Debug script commands include `step [N]`, `step-cycles N`, `step-frames N`,
 `retro platform list` shows the registered platforms, machine configurations,
 backends, architectures and toolchains. CHIP-8 supports instruction/cycle/frame
 stepping, 64×32 Mono1 framebuffer updates, 16-key input and JSON snapshots.
-Qwen8080 CP/M supports instruction/cycle stepping, 64K side-effect-free memory
-inspection/modification, CPU registers, BDOS terminal input/output and 8080
-disassembly; its snapshot/storage/framebuffer capabilities are honestly absent.
+Qwen8080 supports CP/M 2.2 on Intel 8080 and Z80 (using `i8080-asm` and
+`z80-asm` respectively) plus ZX Spectrum 48K on Z80. CP/M supports
+instruction/cycle stepping, 64K side-effect-free memory inspection/modification,
+CPU registers, BDOS terminal input/output and disassembly; ZX Spectrum adds
+instruction/cycle/frame stepping, a 352×288 Rgb8 framebuffer, keyboard input
+and Z80 disassembly. CP/M snapshot/storage/framebuffer and Spectrum
+snapshot/storage capabilities are honestly absent.
 
 ## Shared live sessions (local daemon)
 
@@ -139,7 +151,8 @@ revisions in each adapter's `Cargo.toml`:
 
 For simultaneous local development against sibling checkouts, copy
 `.cargo/config.toml.example` to `.cargo/config.toml` (gitignored). This keeps
-the committed manifests reproducible while allowing local Cargo path overrides.
+the committed manifests reproducible while allowing local Cargo path overrides,
+including the `i8080-*` crates and `z80-asm` from the Qwen8080 checkout.
 
 ## Verification
 
@@ -156,5 +169,5 @@ production build and the Tauri host check.
 The daemon currently targets local Unix sockets only; remote/network transport
 and crash-safe stale-lease timeouts are future work. Audio, deterministic replay
 and profiling are reserved capability kinds with no premature interfaces. Qwen8080 storage/disk
-tools, Z80/other Qwen8080 machine configurations and the QwenGB adapter are
+tools, additional Qwen8080 machine configurations and the QwenGB adapter are
 future platform work; the adapter/registration boundaries are already in place.

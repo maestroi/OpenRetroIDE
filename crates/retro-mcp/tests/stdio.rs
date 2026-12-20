@@ -150,6 +150,10 @@ fn mcp_lists_tools_and_platforms() {
     assert!(text.contains("chip8"));
     assert!(text.contains("cpm"));
     assert!(text.contains("qwen8080"));
+    assert!(text.contains("zx-spectrum"));
+    assert!(text.contains("zx-spectrum-48k"));
+    assert!(text.contains("z80"));
+    assert!(text.contains("z80-asm"));
     mcp.close();
 }
 
@@ -227,6 +231,22 @@ fn mcp_can_build_run_and_debug_chip8_and_qwen8080() {
     mcp.tool("session.terminate", json!({"session_id": sid}))
         .unwrap();
 
+    // Z80 CP/M example builds through the Z80 assembler toolchain.
+    let cpm_z80 = copy_example("cpm", "hello-z80", "cpm-z80");
+    let build = mcp
+        .tool("project.build", json!({"path": cpm_z80.to_str().unwrap()}))
+        .unwrap();
+    assert_eq!(build["ok"], true);
+    assert_eq!(build["bytes"], 33);
+
+    // ZX Spectrum 48K example builds through the same Z80 toolchain.
+    let spectrum = copy_example("zx-spectrum", "border", "spectrum");
+    let build = mcp
+        .tool("project.build", json!({"path": spectrum.to_str().unwrap()}))
+        .unwrap();
+    assert_eq!(build["ok"], true);
+    assert_eq!(build["bytes"], 17);
+
     // Qwen8080 CP/M build + run + terminal output + debug vertical slice.
     let cpm = copy_example("cpm", "hello", "cpm");
     let build = mcp
@@ -297,6 +317,8 @@ fn mcp_can_build_run_and_debug_chip8_and_qwen8080() {
 
     let _ = std::fs::remove_dir_all(chip8.parent().unwrap());
     let _ = std::fs::remove_dir_all(cpm.parent().unwrap());
+    let _ = std::fs::remove_dir_all(cpm_z80.parent().unwrap());
+    let _ = std::fs::remove_dir_all(spectrum.parent().unwrap());
     mcp.close();
 }
 
