@@ -1,3 +1,4 @@
+use chip8_core::{FONT, FONT_BASE};
 use retro_api::*;
 use retro_platform::*;
 use retro_platform_chip8::{Chip8Adapter, Chip8Architecture};
@@ -8,6 +9,61 @@ fn program(bytes: &[u8]) -> ProgramImage {
         bytes: bytes.to_vec(),
         entry: None,
         sha256: Some("0123456789abcdef".into()),
+    }
+}
+
+const FONT_DEMO: [u8; 14] = [
+    0x60, 0x05, // LD V0, 5
+    0xA3, 0x00, // LD I, 0x300
+    0x61, 0x10, // LD V1, 0x10
+    0x62, 0x08, // LD V2, 0x08
+    0xF0, 0x29, // LD F, V0
+    0xD1, 0x25, // DRW V1, V2, 5
+    0x12, 0x0C, // JP 0x20C
+];
+
+fn font_session() -> Box<dyn BackendSession> {
+    Chip8Adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("chip8"),
+            machine_config: MachineConfigId::new("chip8-standard"),
+            architecture: ArchitectureId::new("chip8"),
+            backend: BackendId::new("cavechip8"),
+            program: program(&FONT_DEMO),
+        })
+        .unwrap()
+}
+
+fn register(session: &mut dyn BackendSession, id: &str) -> u64 {
+    session
+        .cpu()
+        .unwrap()
+        .cpu_state()
+        .unwrap()
+        .registers
+        .iter()
+        .find(|r| r.id == id)
+        .unwrap()
+        .value
+}
+
+fn pixel(frame: &FrameBuffer, x: usize, y: usize) -> bool {
+    let idx = y * 64 + x;
+    frame.pixels[idx / 8] & (0x80 >> (idx % 8)) != 0
+}
+
+fn assert_digit_five_frame(session: &mut dyn BackendSession) {
+    let frame = session.display().unwrap().framebuffer().unwrap();
+    let glyph = [0xF0u8, 0x80, 0xF0, 0x10, 0xF0];
+    for y in 0..32 {
+        for x in 0..64 {
+            let expected = if (8..13).contains(&y) && (16..24).contains(&x) {
+                glyph[y - 8] & (0x80 >> (x - 16)) != 0
+            } else {
+                false
+            };
+            assert_eq!(pixel(&frame, x, y), expected, "pixel ({x}, {y})");
+        }
     }
 }
 
@@ -272,6 +328,116 @@ fn framebuffer_and_input_are_available() {
         session.cpu().unwrap().cpu_state().unwrap().registers.len(),
         21
     );
+}
+
+#[test]
+fn fx29_updates_i_register_and_framebuffer_through_debugger() {
+    let mut session = font_session();
+    for _ in 0..6 {
+        session.execution().unwrap().step_instruction().unwrap();
+    }
+    let expected_i = u64::from(FONT_BASE + 5 * 5);
+    assert_eq!(register(session.as_mut(), "i"), expected_i);
+    let memory = session
+        .memory()
+        .unwrap()
+        .read_memory("ram", expected_i, 5)
+        .unwrap();
+    assert_eq!(memory, FONT[25..30].to_vec());
+    assert_digit_five_frame(session.as_mut());
+    assert!(session
+        .display()
+        .unwrap()
+        .take_framebuffer_update()
+        .is_some());
+
+    let snapshot = session.snapshot().unwrap().snapshot().unwrap();
+    session.cpu().unwrap().write_register("i", 0x300).unwrap();
+    assert_eq!(register(session.as_mut(), "i"), 0x300);
+    session.snapshot().unwrap().restore(&snapshot).unwrap();
+    assert_eq!(register(session.as_mut(), "i"), expected_i);
+    assert_digit_five_frame(session.as_mut());
+}
+
+#[test]
+fn fx29_points_i_at_every_font_digit_via_debugger() {
+    let mut session = Chip8Adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("chip8"),
+            machine_config: MachineConfigId::new("chip8-standard"),
+            architecture: ArchitectureId::new("chip8"),
+            backend: BackendId::new("cavechip8"),
+            program: program(&[0xF0, 0x29, 0x12, 0x00]),
+        })
+        .unwrap();
+    for digit in 0..16u8 {
+        session
+            .cpu()
+            .unwrap()
+            .write_register("v0", u64::from(digit))
+            .unwrap();
+        session.cpu().unwrap().write_register("pc", 0x200).unwrap();
+        session.execution().unwrap().step_instruction().unwrap();
+        let idx = u64::from(FONT_BASE) + u64::from(digit) * 5;
+        assert_eq!(register(session.as_mut(), "i"), idx, "digit {digit:x}");
+        let memory = session
+            .memory()
+            .unwrap()
+            .read_memory("ram", idx, 5)
+            .unwrap();
+        let start = usize::from(digit) * 5;
+        assert_eq!(memory, FONT[start..start + 5].to_vec(), "digit {digit:x}");
+    }
+}
+
+#[test]
+fn fx29_survives_reset_and_matches_batched_execution() {
+    let mut stepped = font_session();
+    for _ in 0..6 {
+        stepped.execution().unwrap().step_instruction().unwrap();
+    }
+    let expected_i = u64::from(FONT_BASE + 5 * 5);
+    assert_eq!(register(stepped.as_mut(), "i"), expected_i);
+    assert_digit_five_frame(stepped.as_mut());
+
+    stepped.execution().unwrap().reset().unwrap();
+    assert_eq!(register(stepped.as_mut(), "i"), 0);
+    assert_eq!(register(stepped.as_mut(), "pc"), 0x200);
+    let font_memory = stepped
+        .memory()
+        .unwrap()
+        .read_memory("ram", u64::from(FONT_BASE), FONT.len())
+        .unwrap();
+    assert_eq!(font_memory, FONT.to_vec());
+    let blank = stepped.display().unwrap().framebuffer().unwrap();
+    assert!(blank.pixels.iter().all(|&b| b == 0));
+    for _ in 0..6 {
+        stepped.execution().unwrap().step_instruction().unwrap();
+    }
+    assert_eq!(register(stepped.as_mut(), "i"), expected_i);
+    assert_digit_five_frame(stepped.as_mut());
+
+    let mut batched = font_session();
+    let result = batched
+        .execution()
+        .unwrap()
+        .run_batch(
+            &ExecutionBudget {
+                max_instructions: Some(6),
+                max_cycles: None,
+                max_frames: None,
+            },
+            &|| false,
+        )
+        .unwrap();
+    assert_eq!(result.reason, StopReason::BudgetExhausted);
+    assert_eq!(register(batched.as_mut(), "i"), expected_i);
+    assert_digit_five_frame(batched.as_mut());
+
+    let mut frames = font_session();
+    frames.execution().unwrap().step_frames(1).unwrap();
+    assert_eq!(register(frames.as_mut(), "i"), expected_i);
+    assert_digit_five_frame(frames.as_mut());
 }
 
 #[test]

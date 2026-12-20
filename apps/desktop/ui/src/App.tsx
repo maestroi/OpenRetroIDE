@@ -36,7 +36,7 @@ type EventMessage = {
   kind: string;
   seq?: number;
   info?: SessionInfo;
-  payload?: { kind?: string; bytes?: number[] };
+  payload?: { kind?: string; bytes?: number[]; state?: SessionState };
 };
 type FileNode = { name: string; path?: string; children?: FileNode[] };
 type BottomTab = "terminal" | "output" | "problems" | "debug";
@@ -454,7 +454,14 @@ export default function App() {
           terminalRef.current?.write(new TextDecoder().decode(bytes));
           lines.push(`terminal_output ${bytes.length} bytes`);
         } else if (msg.kind === "event") {
-          lines.push(`#${msg.seq ?? "?"} ${msg.payload?.kind ?? "event"}`);
+          const kind = msg.payload?.kind ?? "event";
+          if (kind === "state_changed" && msg.payload?.state) {
+            const state = msg.payload.state;
+            setSessionInfo((prev) => (prev ? { ...prev, state } : prev));
+          } else if (kind === "terminated") {
+            setSessionInfo((prev) => (prev ? { ...prev, state: "Terminated" as SessionState } : prev));
+          }
+          lines.push(`#${msg.seq ?? "?"} ${kind}`);
         } else if (msg.kind === "lagged") {
           lines.push("observer lagged — resynchronising");
         } else if (msg.kind === "resync") {

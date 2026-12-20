@@ -23,12 +23,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chip8-asm"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=c9896d3ef8b167411ac7b7f454b8d1ddefd202da#c9896d3ef8b167411ac7b7f454b8d1ddefd202da"
+source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
 
 [[package]]
 name = "chip8-core"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=c9896d3ef8b167411ac7b7f454b8d1ddefd202da#c9896d3ef8b167411ac7b7f454b8d1ddefd202da"
+source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
 
 [[package]]
 name = "convert_case"

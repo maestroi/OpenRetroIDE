@@ -763,6 +763,10 @@ fn bounded_run_continues_across_frame_batches() {
         ..FakeConfig::default()
     });
     let created = create(&manager, settings());
+    let sub = created
+        .observer
+        .subscribe(EventFilter::default(), 128)
+        .unwrap();
     let result = created
         .owner
         .run_until_breakpoint(ExecutionBudget {
@@ -774,6 +778,17 @@ fn bounded_run_continues_across_frame_batches() {
     assert_eq!(result.reason, StopReason::BudgetExhausted);
     assert_eq!(result.delta.position.instructions, 20);
     assert_eq!(created.owner.read_cpu().unwrap().pc, 20);
+    let states: Vec<SessionState> = drain(&sub)
+        .into_iter()
+        .filter_map(|m| match m {
+            SubscriptionMessage::Event(SessionEvent {
+                payload: SessionEventPayload::StateChanged { state, .. },
+                ..
+            }) => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, vec![SessionState::Running, SessionState::Paused]);
     manager.shutdown();
 }
 
