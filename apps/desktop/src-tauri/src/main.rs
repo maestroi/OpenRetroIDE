@@ -530,13 +530,21 @@ fn session_run(
     mode: Option<String>,
     cycles: Option<u64>,
     condition: Option<Value>,
+    max_instructions: Option<u64>,
+    max_cycles: Option<u64>,
+    max_frames: Option<u64>,
 ) -> Result<Value, String> {
+    let budget = ExecutionBudget {
+        max_instructions: Some(max_instructions.unwrap_or(5000)),
+        max_cycles: Some(max_cycles.unwrap_or(200_000)),
+        max_frames: Some(max_frames.unwrap_or(120)),
+    };
     with_session(&state, &session_id, |s| {
         serde_json::to_value(s.run(
             mode.as_deref().unwrap_or("until_breakpoint"),
             cycles,
             condition,
-            ExecutionBudget::default(),
+            budget,
         )?)
         .map_err(err)
     })

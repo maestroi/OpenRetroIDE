@@ -454,28 +454,40 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [sessionId, pollEvents]);
 
+  const createSessionInternal = useCallback(
+    async (forceNew: boolean): Promise<string | null> => {
+      if (!forceNew && sessionRef.current) return sessionRef.current;
+      const ok = await build();
+      if (!ok) return null;
+      try {
+        const created = await invoke<SessionCreated>("create_session", {
+          path: projectPath,
+          clockMode: "unrestricted",
+        });
+        setSessionId(created.session_id);
+        sessionRef.current = created.session_id;
+        setSessionInfo(created.info);
+        setDebugLines([]);
+        terminalRef.current?.clear();
+        setStatus(`Session ${created.session_id.slice(0, 8)} ready`);
+        appendOutput(`Session ${created.session_id} created`);
+        await refreshDebug();
+        await drawFrame();
+        return created.session_id;
+      } catch (e) {
+        setStatus(String(e));
+        appendOutput(`Session failed: ${e}`);
+        return null;
+      }
+    },
+    [appendOutput, build, drawFrame, projectPath, refreshDebug],
+  );
+
   const createSession = useCallback(async () => {
-    const ok = await build();
-    if (!ok) return;
-    try {
-      const created = await invoke<SessionCreated>("create_session", {
-        path: projectPath,
-        clockMode: "deterministic",
-      });
-      setSessionId(created.session_id);
-      sessionRef.current = created.session_id;
-      setSessionInfo(created.info);
-      setDebugLines([]);
-      terminalRef.current?.clear();
-      setStatus(`Session ${created.session_id.slice(0, 8)} created`);
-      appendOutput(`Session ${created.session_id} created`);
-      await refreshDebug();
-      await drawFrame();
-    } catch (e) {
-      setStatus(String(e));
-      appendOutput(`Session failed: ${e}`);
-    }
-  }, [appendOutput, build, drawFrame, projectPath, refreshDebug]);
+    await createSessionInternal(true);
+  }, [createSessionInternal]);
+
+  const ensureSession = useCallback(async () => createSessionInternal(false), [createSessionInternal]);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -509,9 +521,10 @@ export default function App() {
 
   const step = useCallback(
     async (unit: "instruction" | "cycles" | "frames", count = 1) => {
-      if (!sessionId) return;
+      const sid = await ensureSession();
+      if (!sid) return;
       try {
-        await invoke("session_step", { sessionId, unit, count });
+        await invoke("session_step", { sessionId: sid, unit, count });
         await refreshDebug();
         await drawFrame();
         await pollEvents();
@@ -519,15 +532,23 @@ export default function App() {
         setStatus(String(e));
       }
     },
-    [drawFrame, pollEvents, refreshDebug, sessionId],
+    [drawFrame, ensureSession, pollEvents, refreshDebug],
   );
 
   const run = useCallback(
     async (mode: "until_breakpoint" | "for_cycles", cycles = 1000) => {
-      if (!sessionId) return;
+      const sid = await ensureSession();
+      if (!sid) return;
       setStatus("Running…");
       try {
-        const result = await invoke<any>("session_run", { sessionId, mode, cycles });
+        const result = await invoke<any>("session_run", {
+          sessionId: sid,
+          mode,
+          cycles,
+          maxInstructions: 5000,
+          maxCycles: 200000,
+          maxFrames: 120,
+        });
         const pc = typeof result.pc === "number" ? result.pc.toString(16) : String(result.pc);
         setStatus(`Stopped: ${result.reason} at 0x${pc}`);
         appendDebug(`run stopped: ${result.reason} pc=0x${pc}`);
@@ -538,7 +559,7 @@ export default function App() {
         setStatus(String(e));
       }
     },
-    [appendDebug, drawFrame, pollEvents, refreshDebug, sessionId],
+    [appendDebug, drawFrame, ensureSession, pollEvents, refreshDebug],
   );
 
   const setBreakpoint = useCallback(async () => {
@@ -586,15 +607,16 @@ export default function App() {
   }, [appendOutput, refreshSessions, sessionId]);
 
   const start = useCallback(async () => {
-    if (!sessionId) return;
+    const sid = await ensureSession();
+    if (!sid) return;
     try {
-      await invoke("session_start", { sessionId });
+      await invoke("session_start", { sessionId: sid });
       setSessionInfo((prev) => (prev ? { ...prev, state: "Running" as SessionState } : prev));
       setStatus("Running");
     } catch (e) {
       setStatus(String(e));
     }
-  }, [sessionId]);
+  }, [ensureSession]);
 
   const pause = useCallback(async () => {
     if (!sessionId) return;
@@ -680,12 +702,12 @@ export default function App() {
             <Icon name="plus" size={15} /> New session
           </button>
           <span className="divider" />
-          <button className="btn ghost icon-only" onClick={start} disabled={!sessionId} title="Start"><Icon name="play" size={15} /></button>
+          <button className="btn ghost icon-only" onClick={start} disabled={!project} title="Start"><Icon name="play" size={15} /></button>
           <button className="btn ghost icon-only" onClick={pause} disabled={!sessionId} title="Pause"><Icon name="pause" size={15} /></button>
-          <button className="btn ghost" onClick={() => step("instruction", 1)} disabled={!sessionId} title="Step one instruction">
+          <button className="btn ghost" onClick={() => step("instruction", 1)} disabled={!project} title="Step one instruction">
             <Icon name="step" size={15} /> Step
           </button>
-          <button className="btn accent" onClick={() => run("until_breakpoint")} disabled={!sessionId} title="Run until breakpoint">
+          <button className="btn accent" onClick={() => run("until_breakpoint")} disabled={!project} title="Run (creates a session automatically)">
             <Icon name="play" size={15} /> Run
           </button>
           <button className="btn ghost icon-only danger" onClick={terminate} disabled={!sessionId} title="Terminate session"><Icon name="stop" size={15} /></button>
