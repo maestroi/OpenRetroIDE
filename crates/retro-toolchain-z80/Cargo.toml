@@ -1,0 +1,12 @@
+[package]
+name = "retro-toolchain-z80"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-platform = { path = "../retro-platform" }
+z80-asm = { git = "https://github.com/maestroi/Qwen8080.git", rev = "8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b" }
+
+[dev-dependencies]
+retro-conformance = { path = "../retro-conformance" }

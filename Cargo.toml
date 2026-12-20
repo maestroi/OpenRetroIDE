@@ -12,6 +12,7 @@ members = [
   "crates/retro-toolchain-chip8",
   "crates/retro-platform-qwen8080",
   "crates/retro-toolchain-qwen8080",
+  "crates/retro-toolchain-z80",
   "crates/retro-backends",
   "crates/retro-cli",
   "crates/retro-mcp",

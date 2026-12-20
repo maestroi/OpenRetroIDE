@@ -23,12 +23,10 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chip8-asm"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
 
 [[package]]
 name = "chip8-core"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
 
 [[package]]
 name = "convert_case"
@@ -157,12 +155,10 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 [[package]]
 name = "i8080-asm"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
 
 [[package]]
 name = "i8080-cli"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
 dependencies = [
  "crossterm",
  "i8080-asm",
@@ -172,7 +168,6 @@ dependencies = [
 [[package]]
 name = "i8080-core"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
 
 [[package]]
 name = "indexmap"
@@ -339,6 +334,7 @@ dependencies = [
  "retro-platform-qwen8080",
  "retro-toolchain-chip8",
  "retro-toolchain-qwen8080",
+ "retro-toolchain-z80",
 ]
 
 [[package]]
@@ -476,6 +472,16 @@ dependencies = [
  "retro-api",
  "retro-conformance",
  "retro-platform",
+]
+
+[[package]]
+name = "retro-toolchain-z80"
+version = "0.1.0"
+dependencies = [
+ "retro-api",
+ "retro-conformance",
+ "retro-platform",
+ "z80-asm",
 ]
 
 [[package]]
@@ -864,6 +870,10 @@ checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "z80-asm"
+version = "0.4.0"
 
 [[package]]
 name = "zmij"

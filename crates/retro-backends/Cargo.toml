@@ -6,7 +6,7 @@ edition.workspace = true
 [features]
 default = ["chip8", "qwen8080"]
 chip8 = ["dep:retro-platform-chip8", "dep:retro-toolchain-chip8"]
-qwen8080 = ["dep:retro-platform-qwen8080", "dep:retro-toolchain-qwen8080"]
+qwen8080 = ["dep:retro-platform-qwen8080", "dep:retro-toolchain-qwen8080", "dep:retro-toolchain-z80"]
 
 [dependencies]
 retro-engine = { path = "../retro-engine" }
@@ -14,3 +14,4 @@ retro-platform-chip8 = { path = "../retro-platform-chip8", optional = true }
 retro-toolchain-chip8 = { path = "../retro-toolchain-chip8", optional = true }
 retro-platform-qwen8080 = { path = "../retro-platform-qwen8080", optional = true }
 retro-toolchain-qwen8080 = { path = "../retro-toolchain-qwen8080", optional = true }
+retro-toolchain-z80 = { path = "../retro-toolchain-z80", optional = true }

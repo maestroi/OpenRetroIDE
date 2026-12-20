@@ -11,3 +11,4 @@ chip8-asm = { path = "../CaveChip-8/chip8-asm" }
 i8080-core = { path = "../Qwen8080/i8080-core" }
 i8080-asm = { path = "../Qwen8080/i8080-asm" }
 i8080-cli = { path = "../Qwen8080/i8080-cli" }
+z80-asm = { path = "../Qwen8080/z80-asm" }
