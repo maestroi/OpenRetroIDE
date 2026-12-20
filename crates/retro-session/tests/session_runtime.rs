@@ -11,6 +11,7 @@ struct FakeConfig {
     unsupported_terminal: bool,
     temporarily_unavailable_terminal: bool,
     step_writes_memory: bool,
+    frames_every: u64,
 }
 
 impl Default for FakeConfig {
@@ -19,6 +20,7 @@ impl Default for FakeConfig {
             unsupported_terminal: true,
             temporarily_unavailable_terminal: false,
             step_writes_memory: false,
+            frames_every: 0,
         }
     }
 }
@@ -161,6 +163,11 @@ impl FakeSession {
         self.cycles += 1;
         if self.config.step_writes_memory && self.mem.len() > 16 {
             self.mem[16] = self.instructions as u8;
+        }
+        if self.config.frames_every > 0
+            && self.instructions.is_multiple_of(self.config.frames_every)
+        {
+            self.frames += 1;
         }
         self.terminal_out.push(b'.');
         if self.frames == 0 || self.pc.is_multiple_of(5) {
@@ -750,6 +757,27 @@ fn step_reports_breakpoint_at_new_pc_without_executing_it() {
 }
 
 #[test]
+fn bounded_run_continues_across_frame_batches() {
+    let manager = manager(FakeConfig {
+        frames_every: 5,
+        ..FakeConfig::default()
+    });
+    let created = create(&manager, settings());
+    let result = created
+        .owner
+        .run_until_breakpoint(ExecutionBudget {
+            max_instructions: Some(20),
+            max_cycles: Some(1000),
+            max_frames: Some(10),
+        })
+        .unwrap();
+    assert_eq!(result.reason, StopReason::BudgetExhausted);
+    assert_eq!(result.delta.position.instructions, 20);
+    assert_eq!(created.owner.read_cpu().unwrap().pc, 20);
+    manager.shutdown();
+}
+
+#[test]
 fn watchpoint_hit_pauses_after_write_commits() {
     let manager = manager(FakeConfig {
         step_writes_memory: true,
@@ -1008,6 +1036,7 @@ fn unsupported_and_temporarily_unavailable_are_distinct() {
         unsupported_terminal: false,
         temporarily_unavailable_terminal: true,
         step_writes_memory: false,
+        frames_every: 0,
     });
     let created = create(&manager, settings());
     assert!(matches!(

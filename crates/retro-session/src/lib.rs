@@ -866,6 +866,7 @@ impl Worker {
         let mut completed: Option<(StopReason, ExecutionDelta)> = None;
         let mut instructions_in_chunk = 0u64;
         let mut cycles_in_chunk = 0u64;
+        let frames_at_chunk_start = self.position.frames;
 
         // Check a condition before the first instruction too.
         if let RunRequest::UntilCondition { condition, .. } = &request {
@@ -916,7 +917,7 @@ impl Worker {
             }
             if instructions_in_chunk >= batch.max_instructions
                 || cycles_in_chunk >= batch.max_cycles
-                || self.position.frames.saturating_sub(start_position.frames) >= batch.max_frames
+                || self.position.frames.saturating_sub(frames_at_chunk_start) >= batch.max_frames
             {
                 break;
             }

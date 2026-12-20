@@ -420,7 +420,6 @@ export default function App() {
         sessionId: sid,
         max: 200,
       });
-      if (!payload.messages.length) return;
       const lines: string[] = [];
       for (const msg of payload.messages) {
         if (msg.kind === "event" && msg.payload?.kind === "terminal_output") {
@@ -442,10 +441,10 @@ export default function App() {
         appendDebug(lines.join("\n"));
         setDebugLines((prev) => [...prev.slice(-250), ...lines]);
       }
-      await drawFrame();
     } catch {
       // no active session
     }
+    await drawFrame();
   }, [appendDebug, drawFrame]);
 
   useEffect(() => {
@@ -453,6 +452,14 @@ export default function App() {
     const timer = window.setInterval(pollEvents, 120);
     return () => window.clearInterval(timer);
   }, [sessionId, pollEvents]);
+
+  useEffect(() => {
+    if (!sessionId || !sessionInfo) return;
+    const timer = window.setTimeout(() => {
+      void drawFrame();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, sessionInfo, rightOpen, drawFrame]);
 
   const createSessionInternal = useCallback(
     async (forceNew: boolean): Promise<string | null> => {
@@ -693,28 +700,28 @@ export default function App() {
         </div>
         <div className="topbar-actions">
           <button className="btn ghost" onClick={saveActiveFile} disabled={!project || !activeFile || !dirty.has(activeFile)} title="Save active file">
-            <Icon name="save" size={15} /> Save
+            <Icon name="save" size={15} /><span className="btn-label">Save</span>
           </button>
           <button className="btn ghost" onClick={build} disabled={!project} title="Build project">
-            <Icon name="build" size={15} /> Build
+            <Icon name="build" size={15} /><span className="btn-label">Build</span>
           </button>
           <button className="btn primary" onClick={createSession} disabled={!project} title="Build and create a session">
-            <Icon name="plus" size={15} /> New session
+            <Icon name="plus" size={15} /><span className="btn-label">New session</span>
           </button>
           <span className="divider" />
           <button className="btn ghost icon-only" onClick={start} disabled={!project} title="Start"><Icon name="play" size={15} /></button>
           <button className="btn ghost icon-only" onClick={pause} disabled={!sessionId} title="Pause"><Icon name="pause" size={15} /></button>
           <button className="btn ghost" onClick={() => step("instruction", 1)} disabled={!project} title="Step one instruction">
-            <Icon name="step" size={15} /> Step
+            <Icon name="step" size={15} /><span className="btn-label">Step</span>
           </button>
           <button className="btn accent" onClick={() => run("until_breakpoint")} disabled={!project} title="Run (creates a session automatically)">
-            <Icon name="play" size={15} /> Run
+            <Icon name="play" size={15} /><span className="btn-label">Run</span>
           </button>
           <button className="btn ghost icon-only danger" onClick={terminate} disabled={!sessionId} title="Terminate session"><Icon name="stop" size={15} /></button>
         </div>
       </header>
 
-      <div className="shell">
+      <div className={`shell ${rightOpen ? "" : "no-right"}`}>
         <nav className="activity-bar" aria-label="Activity">
           <button className="activity active" title="Explorer" aria-label="Explorer"><Icon name="files" size={20} /></button>
           <button className={`activity ${rightOpen ? "selected" : ""}`} title="Toggle debug side bar" aria-label="Toggle debug side bar" onClick={() => setRightOpen((v) => !v)}><Icon name="debug" size={20} /></button>
