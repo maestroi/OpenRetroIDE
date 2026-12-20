@@ -293,13 +293,13 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chip8-asm"
-version = "0.1.0"
-source = "git+https://github.com/maestroi/OpenChip-8.git?rev=5d5d86c#5d5d86cd661b25f938fcf15e6f8bbc1a5b138ee2"
+version = "0.2.0"
+source = "git+https://github.com/maestroi/OpenChip-8.git?rev=0e73b7adbfc63cf6f48a05fcc604bbaa06cfa905#0e73b7adbfc63cf6f48a05fcc604bbaa06cfa905"
 
 [[package]]
 name = "chip8-core"
-version = "0.1.0"
-source = "git+https://github.com/maestroi/OpenChip-8.git?rev=5d5d86c#5d5d86cd661b25f938fcf15e6f8bbc1a5b138ee2"
+version = "0.2.0"
+source = "git+https://github.com/maestroi/OpenChip-8.git?rev=0e73b7adbfc63cf6f48a05fcc604bbaa06cfa905#0e73b7adbfc63cf6f48a05fcc604bbaa06cfa905"
 
 [[package]]
 name = "combine"

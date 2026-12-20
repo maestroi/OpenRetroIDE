@@ -146,7 +146,7 @@ cargo run -q -p retro-tsgen -- --check
 Emulator repositories remain independent and are consumed through pinned Git
 revisions in each adapter's `Cargo.toml`:
 
-- OpenChip-8 `5d5d86c`
+- OpenChip-8 `0e73b7adbfc63cf6f48a05fcc604bbaa06cfa905`
 - Qwen8080 `f01c738cd5d22db7bea5556f4a54e6c36c8572f8`
 
 For simultaneous local development against sibling checkouts, copy
