@@ -2,15 +2,25 @@
 //! debugger memory access uses the upstream side-effect-free memory API.
 
 use i8080_cli::boot::BootMachine;
-use i8080_core::CpuKind;
+use i8080_cli::spectrum::{FRAME_H, FRAME_W};
+use i8080_core::{CpuKind, SP_FRAME_TSTATES};
 use retro_api::*;
 use retro_platform::*;
+
+mod spectrum;
+mod z80;
+pub use spectrum::SpectrumSession;
+pub use z80::Z80Architecture;
 
 pub const PLATFORM_ID: &str = "cpm";
 pub const MACHINE_CONFIG_ID: &str = "cpm-2.2";
 pub const ARCHITECTURE_ID: &str = "i8080";
 pub const BACKEND_ID: &str = "qwen8080";
 pub const TOOLCHAIN_ID: &str = "i8080-asm";
+pub const SPECTRUM_PLATFORM_ID: &str = "zx-spectrum";
+pub const SPECTRUM_MACHINE_CONFIG_ID: &str = "zx-spectrum-48k";
+pub const Z80_ARCHITECTURE_ID: &str = "z80";
+pub const Z80_TOOLCHAIN_ID: &str = "z80-asm";
 
 fn register_descriptors() -> Vec<RegisterDescriptor> {
     let mut regs = Vec::new();
@@ -44,6 +54,25 @@ fn register_descriptors() -> Vec<RegisterDescriptor> {
     regs
 }
 
+fn z80_register_descriptors() -> Vec<RegisterDescriptor> {
+    let mut regs = register_descriptors();
+    for (id, name, bits, group) in [
+        ("i", "I", 8, "interrupt"),
+        ("r", "R", 8, "interrupt"),
+        ("ix", "IX", 16, "index"),
+        ("iy", "IY", 16, "index"),
+    ] {
+        regs.push(RegisterDescriptor {
+            id: id.into(),
+            name: name.into(),
+            bit_width: bits,
+            writable: true,
+            group: Some(group.into()),
+        });
+    }
+    regs
+}
+
 fn memory_space() -> AddressSpaceDescriptor {
     AddressSpaceDescriptor {
         id: "ram".into(),
@@ -56,7 +85,79 @@ fn memory_space() -> AddressSpaceDescriptor {
     }
 }
 
-fn catalog() -> CapabilityCatalog {
+fn spectrum_memory_space() -> AddressSpaceDescriptor {
+    AddressSpaceDescriptor {
+        id: "ram".into(),
+        name: "ZX Spectrum 64K memory".into(),
+        address_bits: 16,
+        size: 65536,
+        readable: true,
+        writable: true,
+        side_effect_free_inspection: true,
+    }
+}
+
+fn spectrum_input_devices() -> Vec<InputDeviceDescriptor> {
+    const KEYS: [(&str, &str); 29] = [
+        ("a", "A"),
+        ("b", "B"),
+        ("c", "C"),
+        ("d", "D"),
+        ("e", "E"),
+        ("f", "F"),
+        ("g", "G"),
+        ("h", "H"),
+        ("i", "I"),
+        ("j", "J"),
+        ("k", "K"),
+        ("l", "L"),
+        ("m", "M"),
+        ("n", "N"),
+        ("o", "O"),
+        ("p", "P"),
+        ("q", "Q"),
+        ("r", "R"),
+        ("s", "S"),
+        ("t", "T"),
+        ("u", "U"),
+        ("v", "V"),
+        ("w", "W"),
+        ("x", "X"),
+        ("y", "Y"),
+        ("z", "Z"),
+        ("enter", "ENTER"),
+        ("space", "SPACE"),
+        ("caps", "CAPS SHIFT"),
+    ];
+    let mut controls: Vec<InputControlDescriptor> = KEYS
+        .iter()
+        .map(|(id, name)| InputControlDescriptor {
+            id: format!("key-{id}"),
+            name: (*name).into(),
+            kind: "key".into(),
+        })
+        .collect();
+    for d in 0..=9 {
+        controls.push(InputControlDescriptor {
+            id: format!("key-{d}"),
+            name: d.to_string(),
+            kind: "key".into(),
+        });
+    }
+    controls.push(InputControlDescriptor {
+        id: "key-symbol".into(),
+        name: "SYMBOL SHIFT".into(),
+        kind: "key".into(),
+    });
+    vec![InputDeviceDescriptor {
+        id: "keyboard".into(),
+        name: "ZX Spectrum keyboard".into(),
+        controls,
+    }]
+}
+
+fn cpm_catalog(architecture: &str) -> CapabilityCatalog {
+    let is_z80 = architecture == Z80_ARCHITECTURE_ID;
     let entries = vec![
         CapabilityDescriptor {
             kind: CapabilityKind::Execution,
@@ -110,13 +211,103 @@ fn catalog() -> CapabilityCatalog {
             step_units: vec![StepUnit::Instruction, StepUnit::VirtualCycles],
             deterministic: true,
             supports_halt: true,
-            cycle_semantics: "Intel 8080 T-states from Qwen8080 Cpu::cycles; one whole instruction per instruction step".into(),
+            cycle_semantics: if is_z80 {
+                "Z80 T-states from Qwen8080 Cpu::cycles; one whole instruction per instruction step"
+                    .into()
+            } else {
+                "Intel 8080 T-states from Qwen8080 Cpu::cycles; one whole instruction per instruction step".into()
+            },
             frame_semantics: None,
         }),
         memory_spaces: vec![memory_space()],
-        registers: register_descriptors(),
+        registers: if is_z80 {
+            z80_register_descriptors()
+        } else {
+            register_descriptors()
+        },
         display: None,
         input_devices: Vec::new(),
+        snapshot: None,
+    }
+}
+
+fn spectrum_catalog() -> CapabilityCatalog {
+    let entries = vec![
+        CapabilityDescriptor {
+            kind: CapabilityKind::Execution,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::CpuInspection,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::MemoryInspection,
+            availability: CapabilityAvailability::Available,
+            note: Some("side-effect-free 64K peek; writes restricted to RAM 0x4000-0xFFFF".into()),
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Breakpoints,
+            availability: CapabilityAvailability::Available,
+            note: Some("instruction-boundary PC breakpoints".into()),
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Watchpoints,
+            availability: CapabilityAvailability::Available,
+            note: Some("side-effect-free memory range watchpoints".into()),
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Disassembly,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::SourceDebugging,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Framebuffer,
+            availability: CapabilityAvailability::Available,
+            note: Some("352x288 RGB: 256x192 screen inside a 48px border".into()),
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Input,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+        CapabilityDescriptor {
+            kind: CapabilityKind::Metrics,
+            availability: CapabilityAvailability::Available,
+            note: None,
+        },
+    ];
+    CapabilityCatalog {
+        entries,
+        execution: Some(ExecutionDescriptor {
+            step_units: vec![
+                StepUnit::Instruction,
+                StepUnit::VirtualCycles,
+                StepUnit::Frames,
+            ],
+            deterministic: true,
+            supports_halt: true,
+            cycle_semantics: "Z80 T-states from Qwen8080 Cpu::cycles".into(),
+            frame_semantics: Some(format!(
+                "one {SP_FRAME_TSTATES}-T-state frame, one IM1 interrupt per frame"
+            )),
+        }),
+        memory_spaces: vec![spectrum_memory_space()],
+        registers: z80_register_descriptors(),
+        display: Some(DisplayDescriptor {
+            width: FRAME_W,
+            height: FRAME_H,
+            format: PixelFormat::Rgb8,
+            supports_dirty_regions: false,
+        }),
+        input_devices: spectrum_input_devices(),
         snapshot: None,
     }
 }
@@ -279,24 +470,54 @@ impl PlatformAdapter for Qwen8080Adapter {
             id: BackendId::new(BACKEND_ID),
             name: "Qwen8080".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            platforms: vec![PlatformId::new(PLATFORM_ID)],
-            architectures: vec![ArchitectureId::new(ARCHITECTURE_ID)],
+            platforms: vec![
+                PlatformId::new(PLATFORM_ID),
+                PlatformId::new(SPECTRUM_PLATFORM_ID),
+            ],
+            architectures: vec![
+                ArchitectureId::new(ARCHITECTURE_ID),
+                ArchitectureId::new(Z80_ARCHITECTURE_ID),
+            ],
         };
         AdapterDescriptor {
             backend,
-            platforms: vec![PlatformDescriptor {
-                id: PlatformId::new(PLATFORM_ID),
-                name: "CP/M".into(),
-                machine_configs: vec![MachineConfigDescriptor {
-                    id: MachineConfigId::new(MACHINE_CONFIG_ID),
-                    platform: PlatformId::new(PLATFORM_ID),
-                    name: "CP/M 2.2 64K".into(),
-                    architectures: vec![ArchitectureId::new(ARCHITECTURE_ID)],
-                    backends: vec![BackendId::new(BACKEND_ID)],
-                    toolchains: vec![ToolchainId::new(TOOLCHAIN_ID)],
-                }],
-                toolchains: vec![ToolchainId::new(TOOLCHAIN_ID)],
-            }],
+            platforms: vec![
+                PlatformDescriptor {
+                    id: PlatformId::new(PLATFORM_ID),
+                    name: "CP/M".into(),
+                    machine_configs: vec![MachineConfigDescriptor {
+                        id: MachineConfigId::new(MACHINE_CONFIG_ID),
+                        platform: PlatformId::new(PLATFORM_ID),
+                        name: "CP/M 2.2 64K".into(),
+                        architectures: vec![
+                            ArchitectureId::new(ARCHITECTURE_ID),
+                            ArchitectureId::new(Z80_ARCHITECTURE_ID),
+                        ],
+                        backends: vec![BackendId::new(BACKEND_ID)],
+                        toolchains: vec![
+                            ToolchainId::new(TOOLCHAIN_ID),
+                            ToolchainId::new(Z80_TOOLCHAIN_ID),
+                        ],
+                    }],
+                    toolchains: vec![
+                        ToolchainId::new(TOOLCHAIN_ID),
+                        ToolchainId::new(Z80_TOOLCHAIN_ID),
+                    ],
+                },
+                PlatformDescriptor {
+                    id: PlatformId::new(SPECTRUM_PLATFORM_ID),
+                    name: "ZX Spectrum".into(),
+                    machine_configs: vec![MachineConfigDescriptor {
+                        id: MachineConfigId::new(SPECTRUM_MACHINE_CONFIG_ID),
+                        platform: PlatformId::new(SPECTRUM_PLATFORM_ID),
+                        name: "ZX Spectrum 48K".into(),
+                        architectures: vec![ArchitectureId::new(Z80_ARCHITECTURE_ID)],
+                        backends: vec![BackendId::new(BACKEND_ID)],
+                        toolchains: vec![ToolchainId::new(Z80_TOOLCHAIN_ID)],
+                    }],
+                    toolchains: vec![ToolchainId::new(Z80_TOOLCHAIN_ID)],
+                },
+            ],
         }
     }
 
@@ -304,25 +525,36 @@ impl PlatformAdapter for Qwen8080Adapter {
         &self,
         request: &BackendCreateRequest,
     ) -> Result<Box<dyn BackendSession>, SessionError> {
-        if request.platform.as_str() != PLATFORM_ID
-            || request.machine_config.as_str() != MACHINE_CONFIG_ID
-            || request.architecture.as_str() != ARCHITECTURE_ID
-            || request.backend.as_str() != BACKEND_ID
-        {
-            return Err(SessionError::InvalidRequest {
+        match (
+            request.platform.as_str(),
+            request.machine_config.as_str(),
+            request.architecture.as_str(),
+            request.backend.as_str(),
+        ) {
+            (PLATFORM_ID, MACHINE_CONFIG_ID, ARCHITECTURE_ID, BACKEND_ID) => {
+                Ok(Box::new(Qwen8080Session::new(&request.program.bytes)?))
+            }
+            (PLATFORM_ID, MACHINE_CONFIG_ID, Z80_ARCHITECTURE_ID, BACKEND_ID) => Ok(Box::new(
+                Qwen8080Session::new_with_kind(&request.program.bytes, CpuKind::Z80)?,
+            )),
+            (SPECTRUM_PLATFORM_ID, SPECTRUM_MACHINE_CONFIG_ID, Z80_ARCHITECTURE_ID, BACKEND_ID) => {
+                Ok(Box::new(SpectrumSession::new(&request.program)?))
+            }
+            _ => Err(SessionError::InvalidRequest {
                 message: format!(
                     "Qwen8080 does not support {}/{}/{}/{}",
                     request.platform, request.machine_config, request.architecture, request.backend
                 ),
-            });
+            }),
         }
-        Ok(Box::new(Qwen8080Session::new(&request.program.bytes)?))
     }
 }
 
 pub struct Qwen8080Session {
     machine: BootMachine,
     initial_program: Vec<u8>,
+    architecture: &'static str,
+    kind: CpuKind,
     instructions: u64,
     cycles: u64,
     cycle_base: u64,
@@ -331,11 +563,22 @@ pub struct Qwen8080Session {
 
 impl Qwen8080Session {
     pub fn new(program: &[u8]) -> Result<Self, SessionError> {
-        let machine = build_machine(program)?;
+        Self::new_with_kind(program, CpuKind::I8080)
+    }
+
+    pub fn new_with_kind(program: &[u8], kind: CpuKind) -> Result<Self, SessionError> {
+        let machine = build_machine(program, kind)?;
         let cycle_base = machine.cpu.cycles();
+        let architecture = if kind == CpuKind::Z80 {
+            Z80_ARCHITECTURE_ID
+        } else {
+            ARCHITECTURE_ID
+        };
         Ok(Self {
             machine,
             initial_program: program.to_vec(),
+            architecture,
+            kind,
             instructions: 0,
             cycles: 0,
             cycle_base,
@@ -364,9 +607,9 @@ impl Qwen8080Session {
     }
 }
 
-fn build_machine(program: &[u8]) -> Result<BootMachine, SessionError> {
+fn build_machine(program: &[u8], kind: CpuKind) -> Result<BootMachine, SessionError> {
     let mut machine =
-        BootMachine::new_mem(CpuKind::I8080).map_err(|e| SessionError::Backend { message: e })?;
+        BootMachine::new_mem(kind).map_err(|e| SessionError::Backend { message: e })?;
     machine.bus.set_bdos_vector();
     machine
         .init_bdos_disk()
@@ -481,7 +724,7 @@ impl ExecutionControl for Qwen8080Session {
     }
 
     fn reset(&mut self) -> Result<(), SessionError> {
-        let machine = build_machine(&self.initial_program)?;
+        let machine = build_machine(&self.initial_program, self.kind)?;
         self.cycle_base = machine.cpu.cycles();
         self.machine = machine;
         self.instructions = 0;
@@ -525,8 +768,34 @@ impl CpuInspection for Qwen8080Session {
                 writable: true,
             });
         }
+        if self.kind == CpuKind::Z80 {
+            for (id, name, value) in [
+                ("i", "I", u64::from(self.machine.cpu.i())),
+                ("r", "R", u64::from(self.machine.cpu.r())),
+            ] {
+                registers.push(RegisterValue {
+                    id: id.into(),
+                    name: name.into(),
+                    value,
+                    bit_width: 8,
+                    writable: true,
+                });
+            }
+            for (id, name, value) in [
+                ("ix", "IX", u64::from(st.ix)),
+                ("iy", "IY", u64::from(st.iy)),
+            ] {
+                registers.push(RegisterValue {
+                    id: id.into(),
+                    name: name.into(),
+                    value,
+                    bit_width: 16,
+                    writable: true,
+                });
+            }
+        }
         Ok(CpuStateView {
-            architecture: ArchitectureId::new(ARCHITECTURE_ID),
+            architecture: ArchitectureId::new(self.architecture),
             pc: u64::from(st.pc),
             halted: self.is_halted(),
             registers,
@@ -540,7 +809,10 @@ impl CpuInspection for Qwen8080Session {
 
     fn write_register(&mut self, id: &str, value: u64) -> Result<(), SessionError> {
         let mut st = self.machine.cpu.get_state();
-        match id.to_ascii_lowercase().as_str() {
+        let key = id.to_ascii_lowercase();
+        let mut i_val = None;
+        let mut r_val = None;
+        match key.as_str() {
             "a" | "b" | "c" | "d" | "e" | "h" | "l" | "f" => {
                 if value > 0xFF {
                     return Err(SessionError::InvalidRequest {
@@ -548,7 +820,7 @@ impl CpuInspection for Qwen8080Session {
                     });
                 }
                 let v = value as u8;
-                match id.to_ascii_lowercase().as_str() {
+                match key.as_str() {
                     "a" => st.a = v,
                     "b" => st.b = v,
                     "c" => st.c = v,
@@ -576,9 +848,39 @@ impl CpuInspection for Qwen8080Session {
                 }
                 st.sp = value as u16;
             }
+            "i" | "r" if self.kind == CpuKind::Z80 => {
+                if value > 0xFF {
+                    return Err(SessionError::InvalidRequest {
+                        message: format!("register {id} value out of 8-bit range"),
+                    });
+                }
+                if key == "i" {
+                    i_val = Some(value as u8);
+                } else {
+                    r_val = Some(value as u8);
+                }
+            }
+            "ix" | "iy" if self.kind == CpuKind::Z80 => {
+                if value > 0xFFFF {
+                    return Err(SessionError::InvalidRequest {
+                        message: format!("register {id} value out of 16-bit range"),
+                    });
+                }
+                if key == "ix" {
+                    st.ix = value as u16;
+                } else {
+                    st.iy = value as u16;
+                }
+            }
             _ => return Err(SessionError::UnknownRegister { id: id.into() }),
         }
         self.machine.cpu.set_state(&st);
+        if let Some(v) = i_val {
+            self.machine.cpu.set_i(v);
+        }
+        if let Some(v) = r_val {
+            self.machine.cpu.set_r_reg(v);
+        }
         Ok(())
     }
 }
@@ -658,12 +960,12 @@ impl BackendSession for Qwen8080Session {
             name: "Qwen8080".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             platforms: vec![PlatformId::new(PLATFORM_ID)],
-            architectures: vec![ArchitectureId::new(ARCHITECTURE_ID)],
+            architectures: vec![ArchitectureId::new(self.architecture)],
         }
     }
 
     fn capabilities(&self) -> CapabilityCatalog {
-        catalog()
+        cpm_catalog(self.architecture)
     }
 
     fn execution(&mut self) -> Option<&mut dyn ExecutionControl> {

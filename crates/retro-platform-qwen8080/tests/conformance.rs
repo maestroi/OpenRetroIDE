@@ -1,6 +1,6 @@
 use retro_api::*;
 use retro_platform::*;
-use retro_platform_qwen8080::{Qwen8080Adapter, Qwen8080Architecture};
+use retro_platform_qwen8080::{Qwen8080Adapter, Qwen8080Architecture, Z80Architecture};
 
 fn program(bytes: &[u8]) -> ProgramImage {
     ProgramImage {
@@ -149,4 +149,105 @@ fn architecture_disassembles_common_8080_instructions() {
     assert_eq!(ins[3].text, "HLT");
     assert_eq!(ins[0].address, 0x100);
     assert_eq!(ins[2].bytes, vec![0xCD, 0x05, 0x00]);
+}
+
+#[test]
+fn cpm_z80_runs_z80_only_program_and_exposes_z80_registers() {
+    let adapter = Qwen8080Adapter;
+    let bytes = [
+        0xDD, 0x21, 0x0D, 0x01, // LD IX,0x010D
+        0xDD, 0x5E, 0x00, // LD E,(IX+0)
+        0x0E, 0x02, // LD C,2
+        0xCD, 0x05, 0x00, // CALL 5 (BDOS)
+        0x76, // HALT
+        0x5A, // 'Z'
+    ];
+    let mut session = adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("cpm"),
+            machine_config: MachineConfigId::new("cpm-2.2"),
+            architecture: ArchitectureId::new("z80"),
+            backend: BackendId::new("qwen8080"),
+            program: program(&bytes),
+        })
+        .unwrap();
+    retro_conformance::check_session(session.as_mut(), &BackendId::new("qwen8080")).unwrap();
+    let mut steps = 0;
+    while !session.execution().unwrap().state().halted && steps < 100 {
+        session.execution().unwrap().step_instruction().unwrap();
+        steps += 1;
+    }
+    assert!(session.execution().unwrap().state().halted, "steps={steps}");
+    assert_eq!(session.terminal().unwrap().take_terminal_output(), b"Z");
+    let cpu = session.cpu().unwrap().cpu_state().unwrap();
+    assert_eq!(cpu.architecture.as_str(), "z80");
+    assert!(cpu.registers.iter().any(|r| r.id == "ix"));
+    assert_eq!(
+        cpu.registers.iter().find(|r| r.id == "ix").unwrap().value,
+        0x010D
+    );
+}
+
+#[test]
+fn spectrum_48k_renders_rgb_framebuffer_and_memory() {
+    let adapter = Qwen8080Adapter;
+    let program = [
+        0x3E, 0x07, 0xD3, 0xFE, // LD A,7; OUT (0xFE),A
+        0x21, 0x00, 0x40, // LD HL,0x4000
+        0x36, 0xFF, // LD (HL),0xFF
+        0x3E, 0x47, // LD A,0x47
+        0x21, 0x00, 0x58, // LD HL,0x5800
+        0x77, 0x18, 0xFE, // LD (HL),A; JR $
+    ];
+    let mut session = adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("zx-spectrum"),
+            machine_config: MachineConfigId::new("zx-spectrum-48k"),
+            architecture: ArchitectureId::new("z80"),
+            backend: BackendId::new("qwen8080"),
+            program: ProgramImage {
+                name: "border.bin".into(),
+                bytes: program.to_vec(),
+                entry: Some(0x8000),
+                sha256: None,
+            },
+        })
+        .unwrap();
+    retro_conformance::check_session(session.as_mut(), &BackendId::new("qwen8080")).unwrap();
+    for _ in 0..10 {
+        session.execution().unwrap().step_instruction().unwrap();
+    }
+    let frame = session.display().unwrap().framebuffer().unwrap();
+    assert_eq!((frame.metadata.width, frame.metadata.height), (352, 288));
+    assert_eq!(frame.metadata.format, PixelFormat::Rgb8);
+    assert_eq!(&frame.pixels[0..3], &[215, 215, 215]);
+    let first_px = (48 * 352 + 48) * 3;
+    assert_eq!(&frame.pixels[first_px..first_px + 3], &[255, 255, 255]);
+    assert_eq!(
+        session
+            .memory()
+            .unwrap()
+            .read_memory("ram", 0x4000, 1)
+            .unwrap(),
+        vec![0xFF]
+    );
+    assert!(matches!(
+        session.memory().unwrap().write_memory("ram", 0x3FFF, &[1]),
+        Err(SessionError::ReadOnlyMemory { .. })
+    ));
+}
+
+#[test]
+fn z80_architecture_disassembles_indexed_instructions() {
+    let arch = Z80Architecture;
+    let ins = arch
+        .disassemble(&[0xDD, 0x21, 0x0D, 0x01, 0xDD, 0x5E, 0x00, 0x76], 0x100)
+        .unwrap();
+    assert_eq!(ins[0].text, "LD IX, 0x010d");
+    assert_eq!(ins[1].text, "LD E, (IX+0)");
+    assert_eq!(ins[2].text, "HALT");
+    assert_eq!(ins[0].address, 0x100);
+    assert_eq!(ins[1].address, 0x104);
+    assert_eq!(arch.instruction_length(&[0xDD, 0x5E, 0x00]), Some(3));
+    assert_eq!(arch.instruction_length(&[0xDD, 0xCB, 0x02, 0x8E]), Some(4));
 }

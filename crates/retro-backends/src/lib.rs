@@ -15,6 +15,7 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), retro_engine::SessionE
     {
         use std::sync::Arc;
         engine.register_architecture(Arc::new(retro_platform_qwen8080::Qwen8080Architecture))?;
+        engine.register_architecture(Arc::new(retro_platform_qwen8080::Z80Architecture))?;
         engine.register_toolchain(Arc::new(retro_toolchain_qwen8080::Qwen8080Toolchain))?;
         engine.register_toolchain(Arc::new(retro_toolchain_z80::Z80Toolchain))?;
         engine.register_platform(Arc::new(retro_platform_qwen8080::Qwen8080Adapter))?;
