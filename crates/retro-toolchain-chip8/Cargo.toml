@@ -1,0 +1,12 @@
+[package]
+name = "retro-toolchain-chip8"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-platform = { path = "../retro-platform" }
+chip8-asm = { git = "https://github.com/maestroi/CaveChip-8.git", rev = "c9896d3ef8b167411ac7b7f454b8d1ddefd202da" }
+
+[dev-dependencies]
+retro-conformance = { path = "../retro-conformance" }

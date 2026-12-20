@@ -1,0 +1,10 @@
+[package]
+name = "retro-session"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-platform = { path = "../retro-platform" }
+serde.workspace = true
+serde_json.workspace = true

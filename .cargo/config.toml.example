@@ -1,0 +1,13 @@
+# Copy to .cargo/config.toml for simultaneous local development against
+# sibling checkouts. The committed Cargo.toml files pin immutable Git
+# revisions; this local override is intentionally gitignored.
+#
+# Paths are relative to the OpenRetroIDE workspace root.
+[patch."https://github.com/maestroi/CaveChip-8.git"]
+chip8-core = { path = "../CaveChip-8/chip8-core" }
+chip8-asm = { path = "../CaveChip-8/chip8-asm" }
+
+[patch."https://github.com/maestroi/Qwen8080.git"]
+i8080-core = { path = "../Qwen8080/i8080-core" }
+i8080-asm = { path = "../Qwen8080/i8080-asm" }
+i8080-cli = { path = "../Qwen8080/i8080-cli" }

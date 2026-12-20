@@ -1,0 +1,20 @@
+[package]
+name = "retro-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "retro"
+path = "src/main.rs"
+
+[features]
+default = ["chip8", "qwen8080"]
+chip8 = ["retro-backends/chip8"]
+qwen8080 = ["retro-backends/qwen8080"]
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-engine = { path = "../retro-engine" }
+retro-backends = { path = "../retro-backends", default-features = false }
+retro-project = { path = "../retro-project" }
+serde_json.workspace = true

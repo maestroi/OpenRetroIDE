@@ -1,0 +1,8 @@
+[package]
+name = "retro-conformance"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-platform = { path = "../retro-platform" }

@@ -1,0 +1,124 @@
+# OpenRetroIDE
+
+An extensible retro development environment with a reusable Rust engine at its
+core. The desktop app (Tauri 2 + React/TypeScript), headless CLI and MCP server
+are thin clients of the same engine; none of them own emulator state.
+
+## Workspace
+
+- `crates/retro-api` — lightweight serializable contracts (IDs, capability
+  descriptors, diagnostics, build artifacts, session commands/responses/events,
+  snapshot metadata and structured errors). No runtime, emulator, Tauri or
+  frontend dependencies.
+- `crates/retro-platform` — small capability-driven adapter SPI: architecture,
+  execution, CPU/memory inspection, display, terminal, input, snapshot,
+  toolchain and platform registration.
+- `crates/retro-session` — in-process session runtime: unique IDs, lifecycle,
+  separate admin/owner authorities, one serialized command queue per session,
+  bounded observer queues with lag/resync, breakpoints/watchpoints, bounded
+  runs, cancellation, snapshots and shutdown joining.
+- `crates/retro-build` / `crates/retro-project` — build orchestration and
+  versioned portable `retroide.toml` manifests. Personal IDE settings live in
+  the OS user config directory and are never read by builds, tests or CI.
+- `crates/retro-engine` — thin injected facade used by every frontend.
+- `crates/retro-conformance` — reusable adapter/toolchain conformance suite.
+- `crates/retro-platform-chip8`, `crates/retro-toolchain-chip8` — CaveChip-8
+  adapter and upstream `chip8-asm` adapter.
+- `crates/retro-platform-qwen8080`, `crates/retro-toolchain-qwen8080` —
+  Qwen8080 CP/M adapter and upstream `i8080-asm` adapter.
+- `crates/retro-backends` — feature-gated composition bundle (`chip8`,
+  `qwen8080`).
+- `crates/retro-cli` (`retro`) — headless build/run/debug CLI.
+- `crates/retro-mcp` (`retro-mcp`) — MCP stdio server over the same engine.
+- `apps/desktop` — Tauri 2 host + React/TypeScript UI with Monaco and xterm.js.
+- `examples/chip8/*`, `examples/cpm/hello` — original end-to-end projects.
+
+## Quick start
+
+```sh
+# Build and run the four original CHIP-8 examples
+cargo run -q -p retro-cli -- build examples/chip8/graphics
+cargo run -q -p retro-cli -- run examples/chip8/graphics --frames 1
+
+# Build and run the original CP/M 8080 example
+cargo run -q -p retro-cli -- build examples/cpm/hello
+cargo run -q -p retro-cli -- run examples/cpm/hello --instructions 2000
+
+# Scripted headless debug session
+cargo run -q -p retro-cli -- debug examples/chip8/graphics --script /tmp/debug.script
+```
+
+Debug script commands include `step [N]`, `step-cycles N`, `step-frames N`,
+`break ADDR`, `run`, `run-cycles N`, `regs`, `mem ADDR LEN`,
+`disasm ADDR COUNT`, `write-reg ID VALUE`, `write-mem ADDR HEX`,
+`key K on|off`, `type TEXT`, `enter`, `snapshot FILE`, `restore FILE`,
+`metrics`, `frame-hash` and `halt`.
+
+`retro platform list` shows the registered platforms, machine configurations,
+backends, architectures and toolchains. CHIP-8 supports instruction/cycle/frame
+stepping, 64×32 Mono1 framebuffer updates, 16-key input and JSON snapshots.
+Qwen8080 CP/M supports instruction/cycle stepping, 64K side-effect-free memory
+inspection/modification, CPU registers, BDOS terminal input/output and 8080
+disassembly; its snapshot/storage/framebuffer capabilities are honestly absent.
+
+## MCP server
+
+```sh
+cargo run -q -p retro-mcp
+```
+
+`retro-mcp` speaks MCP JSON-RPC over stdio and exposes tools such as
+`platform.list`, `project.build`, `session.create`, `session.step`,
+`session.run`, `session.events`, `debugger.registers`,
+`debugger.memory.read`, `debugger.memory.write`, `debugger.disassemble`,
+`debugger.breakpoint.set`, `debugger.snapshot`, `input.key` and
+`terminal.input`. Sessions are independent of the desktop app; an MCP agent can
+build, execute and debug both example platforms with no GUI running.
+
+## Desktop app
+
+```sh
+cd apps/desktop/ui && npm install && npm run build
+cd apps/desktop/src-tauri && cargo run
+# or: cd apps/desktop/src-tauri && cargo tauri dev
+```
+
+The host injects `retro-backends`, stores sessions in `retro-engine`, and
+returns framebuffer pixels as raw binary IPC (`tauri::ipc::Response`), not JSON
+pixel arrays. The React UI uses generated TypeScript contracts from
+`retro-api`:
+
+```sh
+cargo run -q -p retro-tsgen
+cargo run -q -p retro-tsgen -- --check
+```
+
+## Reproducible dependencies
+
+Emulator repositories remain independent and are consumed through pinned Git
+revisions in each adapter's `Cargo.toml`:
+
+- CaveChip-8 `c9896d3ef8b167411ac7b7f454b8d1ddefd202da`
+- Qwen8080 `8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b`
+
+For simultaneous local development against sibling checkouts, copy
+`.cargo/config.toml.example` to `.cargo/config.toml` (gitignored). This keeps
+the committed manifests reproducible while allowing local Cargo path overrides.
+
+## Verification
+
+```sh
+./verify.sh
+```
+
+Runs formatting, clippy with `-D warnings`, the full test suite, generated
+TypeScript drift check, independent backend feature builds, the desktop UI
+production build and the Tauri host check.
+
+## Intentional current limits
+
+The future local session daemon is designed for but not implemented; current
+sessions are in-process only. Audio, deterministic replay and profiling are
+reserved capability kinds with no premature interfaces. Qwen8080 storage/disk
+tools, Z80/other Qwen8080 machine configurations and the QwenGB adapter are
+future platform work; the adapter/registration boundaries are already in place.

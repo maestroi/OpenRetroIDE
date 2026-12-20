@@ -1,0 +1,14 @@
+manifest_version = 1
+
+[project]
+name = "keyboard"
+platform = "chip8"
+machine = "chip8-standard"
+architecture = "chip8"
+backend = "cavechip8"
+toolchain = "chip8-asm"
+
+[build]
+sources = ["src/main.asm"]
+output = "build/keyboard.ch8"
+origin = 512

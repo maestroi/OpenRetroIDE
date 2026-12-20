@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/retro-api",
+  "crates/retro-platform",
+  "crates/retro-conformance",
+  "crates/retro-project",
+  "crates/retro-session",
+  "crates/retro-build",
+  "crates/retro-engine",
+  "crates/retro-platform-chip8",
+  "crates/retro-toolchain-chip8",
+  "crates/retro-platform-qwen8080",
+  "crates/retro-toolchain-qwen8080",
+  "crates/retro-backends",
+  "crates/retro-cli",
+  "crates/retro-mcp",
+  "crates/retro-tsgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+ts-rs = "10"

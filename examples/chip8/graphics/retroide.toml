@@ -1,0 +1,14 @@
+manifest_version = 1
+
+[project]
+name = "graphics"
+platform = "chip8"
+machine = "chip8-standard"
+architecture = "chip8"
+backend = "cavechip8"
+toolchain = "chip8-asm"
+
+[build]
+sources = ["src/main.asm"]
+output = "build/graphics.ch8"
+origin = 512

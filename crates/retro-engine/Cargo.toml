@@ -1,0 +1,11 @@
+[package]
+name = "retro-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-platform = { path = "../retro-platform" }
+retro-project = { path = "../retro-project" }
+retro-session = { path = "../retro-session" }
+retro-build = { path = "../retro-build" }
