@@ -434,28 +434,43 @@ export default function App() {
       const width = display?.width ?? 64;
       const height = display?.height ?? 32;
       const format = display?.format ?? "Mono1";
-      const scale = Math.max(1, Math.min(8, Math.floor(512 / Math.max(width, height))));
-      canvas.width = width * scale;
-      canvas.height = height * scale;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      ctx.fillStyle = "#071018";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      if (format === "Mono1") {
-        ctx.fillStyle = "#7fe6ff";
-        for (let i = 0; i < width * height; i++) {
+      const image = ctx.createImageData(width, height);
+      const out = image.data;
+      const pixels = width * height;
+      for (let i = 0; i < pixels; i++) {
+        const o = i * 4;
+        if (format === "Mono1") {
           const lit = ((bytes[i >> 3] ?? 0) & (0x80 >> (i % 8))) !== 0;
-          if (lit) ctx.fillRect((i % width) * scale, Math.floor(i / width) * scale, scale, scale);
+          if (lit) {
+            out[o] = 127;
+            out[o + 1] = 230;
+            out[o + 2] = 255;
+          } else {
+            out[o] = 7;
+            out[o + 1] = 16;
+            out[o + 2] = 24;
+          }
+        } else if (format === "Rgb8") {
+          out[o] = bytes[i * 3] ?? 0;
+          out[o + 1] = bytes[i * 3 + 1] ?? 0;
+          out[o + 2] = bytes[i * 3 + 2] ?? 0;
+        } else if (format === "Gray8") {
+          const g = bytes[i] ?? 0;
+          out[o] = g;
+          out[o + 1] = g;
+          out[o + 2] = g;
+        } else if (format === "Rgba8") {
+          out[o] = bytes[i * 4] ?? 0;
+          out[o + 1] = bytes[i * 4 + 1] ?? 0;
+          out[o + 2] = bytes[i * 4 + 2] ?? 0;
         }
-      } else if (format === "Rgb8") {
-        for (let i = 0; i < width * height; i++) {
-          const r = bytes[i * 3] ?? 0;
-          const g = bytes[i * 3 + 1] ?? 0;
-          const b = bytes[i * 3 + 2] ?? 0;
-          ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-          ctx.fillRect((i % width) * scale, Math.floor(i / width) * scale, scale, scale);
-        }
+        out[o + 3] = 255;
       }
+      ctx.putImageData(image, 0, 0);
     } catch {
       // No framebuffer (e.g. CP/M terminal session).
     }
@@ -769,7 +784,9 @@ export default function App() {
         </div>
         <div className="project-chip">
           <span className="muted">{projectPath}</span>
-          <button className="btn ghost compact" onClick={openProject}>Open</button>
+          <button className="btn compact" onClick={openProject} title="Open or change project">
+            {project ? "Change" : "Open"}
+          </button>
         </div>
         <div className="topbar-actions">
           <button className="btn ghost" onClick={saveActiveFile} disabled={!project || !activeFile || !dirty.has(activeFile)} title="Save active file">
@@ -823,9 +840,13 @@ export default function App() {
                 className="text-input"
                 value={projectPath}
                 onChange={(e) => setProjectPath(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void openProject(); }}
                 spellCheck={false}
                 aria-label="Project directory"
               />
+              <button className="btn compact" onClick={() => void openProject()} title="Open or change project">
+                Open
+              </button>
             </div>
             {project ? (
               <div className="tree" role="tree" aria-label="Project files">
