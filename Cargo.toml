@@ -15,6 +15,7 @@ members = [
   "crates/retro-backends",
   "crates/retro-cli",
   "crates/retro-mcp",
+  "crates/retro-daemon",
   "crates/retro-tsgen",
 ]
 

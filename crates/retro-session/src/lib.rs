@@ -3,6 +3,7 @@
 
 use retro_api::*;
 use retro_platform::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EventFilter {
     pub include_cpu: bool,
     pub include_memory: bool,
@@ -1583,7 +1584,7 @@ impl Worker {
                 self.next_breakpoint_id += 1;
                 let id = self.next_breakpoint_id;
                 self.breakpoints.push(BreakpointView { id, spec });
-                Ok((SessionResponse::BreakpointId(id), false))
+                Ok((SessionResponse::BreakpointId { id }, false))
             }
             SessionCommand::RemoveBreakpoint { id } => {
                 let before = self.breakpoints.len();
@@ -1604,7 +1605,7 @@ impl Worker {
                 self.next_watchpoint_id += 1;
                 let id = self.next_watchpoint_id;
                 self.watchpoints.push(WatchpointView { id, spec });
-                Ok((SessionResponse::WatchpointId(id), false))
+                Ok((SessionResponse::WatchpointId { id }, false))
             }
             SessionCommand::RemoveWatchpoint { id } => {
                 let before = self.watchpoints.len();
@@ -2217,6 +2218,12 @@ impl SessionAdmin {
 }
 
 impl SessionObserver {
+    /// Execute a read-only command. Mutating commands still fail with
+    /// `NotOwner` because no execution-owner token is attached.
+    pub fn execute(&self, command: SessionCommand) -> Result<SessionResponse, SessionError> {
+        self.client.command(None, command, None)
+    }
+
     pub fn subscribe(
         &self,
         filter: EventFilter,
@@ -2283,6 +2290,12 @@ impl SessionObserver {
 }
 
 impl SessionOwner {
+    /// Execute a serializable session command through the public contracts.
+    /// Used by the local-daemon transport without exposing emulator internals.
+    pub fn execute(&self, command: SessionCommand) -> Result<SessionResponse, SessionError> {
+        self.command(command)
+    }
+
     fn command(&self, command: SessionCommand) -> Result<SessionResponse, SessionError> {
         self.command_cancellable(command, None)
     }
@@ -2368,7 +2381,7 @@ impl SessionOwner {
     }
     pub fn set_breakpoint(&self, spec: BreakpointSpec) -> Result<u64, SessionError> {
         match self.command(SessionCommand::SetBreakpoint(spec))? {
-            SessionResponse::BreakpointId(id) => Ok(id),
+            SessionResponse::BreakpointId { id } => Ok(id),
             _ => Err(SessionError::InvalidRequest {
                 message: "unexpected response".into(),
             }),
@@ -2388,7 +2401,7 @@ impl SessionOwner {
     }
     pub fn set_watchpoint(&self, spec: WatchpointSpec) -> Result<u64, SessionError> {
         match self.command(SessionCommand::SetWatchpoint(spec))? {
-            SessionResponse::WatchpointId(id) => Ok(id),
+            SessionResponse::WatchpointId { id } => Ok(id),
             _ => Err(SessionError::InvalidRequest {
                 message: "unexpected response".into(),
             }),

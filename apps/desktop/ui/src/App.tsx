@@ -34,6 +34,8 @@ type EventMessage = {
   payload?: { kind?: string; bytes?: number[]; metadata?: { width: number; height: number } };
 };
 
+type SessionSummary = { session_id: string; info: SessionInfo };
+
 function registerRetroAssembly(monaco: any) {
   if (!monaco.languages.getLanguages().some((l: any) => l.id === "retro-asm")) {
     monaco.languages.register({ id: "retro-asm" });
@@ -79,6 +81,7 @@ export default function App() {
   const [disassembly, setDisassembly] = useState<DisassemblyView | null>(null);
   const [breakpointAddress, setBreakpointAddress] = useState("0x20a");
   const [events, setEvents] = useState<string[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const termRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -281,6 +284,36 @@ export default function App() {
     }
   }, [build, drawFrame, projectPath, refreshDebug]);
 
+  const refreshSessions = useCallback(async () => {
+    try {
+      const payload = await invoke<{ sessions: SessionSummary[] }>("list_sessions");
+      setSessions(payload.sessions);
+      setStatus(`${payload.sessions.length} session(s)`);
+    } catch (e) {
+      setStatus(String(e));
+    }
+  }, []);
+
+  const attachSession = useCallback(
+    async (sid: string) => {
+      try {
+        const attached = await invoke<SessionCreated>("attach_session", { sessionId: sid });
+        setSessionId(attached.session_id);
+        sessionRef.current = attached.session_id;
+        setSessionInfo(attached.info);
+        setEvents([]);
+        terminalRef.current?.clear();
+        setStatus(`Attached to ${attached.session_id.slice(0, 8)} (observer)`);
+        await refreshDebug();
+        await drawFrame();
+        await pollEvents();
+      } catch (e) {
+        setStatus(String(e));
+      }
+    },
+    [drawFrame, pollEvents, refreshDebug],
+  );
+
   const step = useCallback(
     async (unit: "instruction" | "cycles" | "frames", count = 1) => {
       if (!sessionId) return;
@@ -379,6 +412,21 @@ export default function App() {
           <button onClick={build}>Build</button>
           <button onClick={createSession} disabled={!project}>New session</button>
         </div>
+        <div className="section-title">Live sessions</div>
+        <div className="row">
+          <button onClick={refreshSessions}>Refresh</button>
+        </div>
+        <div className="file-list">
+          {sessions.map((s) => (
+            <button
+              key={s.session_id}
+              className={s.session_id === sessionId ? "file active" : "file"}
+              onClick={() => attachSession(s.session_id)}
+            >
+              {s.session_id.slice(0, 8)} · {s.info.platform}/{s.info.state}
+            </button>
+          ))}
+        </div>
         {project && (
           <>
             <div className="section-title">Files</div>
@@ -448,6 +496,8 @@ export default function App() {
           <div className="toolbar">
             <span className="status">{status}</span>
             <div className="row">
+              <button onClick={() => invoke("session_start", { sessionId }).catch((e) => setStatus(String(e)))} disabled={!sessionId}>Start</button>
+              <button onClick={() => invoke("session_pause", { sessionId }).catch((e) => setStatus(String(e)))} disabled={!sessionId}>Pause</button>
               <button onClick={() => step("instruction", 1)} disabled={!sessionId}>Step</button>
               <button onClick={() => run("until_breakpoint")} disabled={!sessionId}>Run</button>
               <button onClick={() => run("for_cycles", 1000)} disabled={!sessionId}>Cycles</button>

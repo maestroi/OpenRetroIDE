@@ -370,6 +370,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "retro-daemon"
+version = "0.1.0"
+dependencies = [
+ "retro-api",
+ "retro-backends",
+ "retro-engine",
+ "retro-platform",
+ "retro-project",
+ "retro-session",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "retro-engine"
 version = "0.1.0"
 dependencies = [
@@ -386,6 +400,7 @@ version = "0.1.0"
 dependencies = [
  "retro-api",
  "retro-backends",
+ "retro-daemon",
  "retro-engine",
  "serde_json",
 ]

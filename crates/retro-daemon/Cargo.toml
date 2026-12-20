@@ -1,0 +1,23 @@
+[package]
+name = "retro-daemon"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "retro-daemon"
+path = "src/main.rs"
+
+[features]
+default = ["chip8", "qwen8080"]
+chip8 = ["retro-backends/chip8"]
+qwen8080 = ["retro-backends/qwen8080"]
+
+[dependencies]
+retro-api = { path = "../retro-api" }
+retro-engine = { path = "../retro-engine" }
+retro-backends = { path = "../retro-backends", default-features = false }
+retro-platform = { path = "../retro-platform" }
+retro-project = { path = "../retro-project" }
+retro-session = { path = "../retro-session" }
+serde = { workspace = true }
+serde_json = { workspace = true }

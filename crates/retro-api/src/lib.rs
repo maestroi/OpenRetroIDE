@@ -514,7 +514,7 @@ pub enum RunCondition {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum RunRequest {
     ForCycles {
         cycles: u64,
@@ -768,9 +768,9 @@ pub enum SessionResponse {
     SessionInfo(SessionInfo),
     Step(ExecutionDelta),
     Run(RunResult),
-    BreakpointId(u64),
+    BreakpointId { id: u64 },
     Breakpoints(Vec<BreakpointView>),
-    WatchpointId(u64),
+    WatchpointId { id: u64 },
     Cpu(CpuStateView),
     Memory(MemoryView),
     Disassembly(DisassemblyView),

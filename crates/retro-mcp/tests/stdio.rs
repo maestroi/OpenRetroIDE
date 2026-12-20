@@ -55,7 +55,15 @@ struct Mcp {
 
 impl Mcp {
     fn start() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_retro-mcp"))
+        Self::start_with_socket(None)
+    }
+
+    fn start_with_socket(socket: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_retro-mcp"));
+        if let Some(socket) = socket {
+            command.env("RETROIDE_SOCKET", socket);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -290,4 +298,73 @@ fn mcp_can_build_run_and_debug_chip8_and_qwen8080() {
     let _ = std::fs::remove_dir_all(chip8.parent().unwrap());
     let _ = std::fs::remove_dir_all(cpm.parent().unwrap());
     mcp.close();
+}
+
+#[test]
+fn mcp_daemon_session_can_be_observed_by_another_client() {
+    let dir = temp_dir("mcp-daemon");
+    let socket = dir.join("daemon.sock");
+    let server = retro_daemon::DaemonServer::bind(&socket).unwrap();
+    let control = server.control();
+    let join = std::thread::spawn(move || server.serve());
+    let project = copy_example("chip8", "graphics", "mcp-daemon");
+
+    let mut mcp = Mcp::start_with_socket(Some(&socket));
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+    );
+    mcp.notify("notifications/initialized", json!({}));
+    let created = mcp
+        .tool(
+            "session.create",
+            json!({"path": project.to_str().unwrap(), "clock_mode": "deterministic"}),
+        )
+        .unwrap();
+    let sid = created["session_id"].as_str().unwrap().to_string();
+    mcp.tool(
+        "debugger.breakpoint.set",
+        json!({"session_id": sid, "address": 0x20a}),
+    )
+    .unwrap();
+    let run = mcp
+        .tool(
+            "session.run",
+            json!({"session_id": sid, "mode": "until_breakpoint"}),
+        )
+        .unwrap();
+    assert_eq!(run["reason"], "Breakpoint");
+    assert_eq!(run["pc"], 0x20a);
+
+    let human = retro_daemon::DaemonClient::connect(&socket).unwrap();
+    let sessions = human.list_sessions().unwrap();
+    assert!(sessions.iter().any(|s| s.session_id.0 == sid));
+    let attached = human
+        .attach_session(&retro_api::SessionId::new(sid.clone()))
+        .unwrap();
+    assert_eq!(attached.read_cpu().unwrap().pc, 0x20a);
+    let sub = attached
+        .subscribe(retro_engine::EventFilter::default(), 32)
+        .unwrap();
+    match sub.recv_timeout(std::time::Duration::from_secs(1)).unwrap() {
+        retro_api::SubscriptionMessage::Resync {
+            frame: Some(frame), ..
+        } => {
+            assert_eq!(frame.pixels.len(), 256);
+            assert!(frame.pixels.iter().any(|&b| b != 0));
+        }
+        other => panic!("expected resync frame, got {other:?}"),
+    }
+
+    // Closing MCP does not delete the daemon session.
+    mcp.close();
+    let sessions = human.list_sessions().unwrap();
+    assert!(sessions.iter().any(|s| s.session_id.0 == sid));
+    drop(sub);
+    drop(attached);
+    drop(human);
+    control.shutdown();
+    join.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -29,8 +29,12 @@ are thin clients of the same engine; none of them own emulator state.
 - `crates/retro-backends` — feature-gated composition bundle (`chip8`,
   `qwen8080`).
 - `crates/retro-cli` (`retro`) — headless build/run/debug CLI.
-- `crates/retro-mcp` (`retro-mcp`) — MCP stdio server over the same engine.
-- `apps/desktop` — Tauri 2 host + React/TypeScript UI with Monaco and xterm.js.
+- `crates/retro-daemon` (`retro-daemon`) — local Unix-socket session daemon and
+  `DaemonClient`/`RemoteSession` client transport.
+- `crates/retro-mcp` (`retro-mcp`) — MCP stdio server over the same engine,
+  locally or connected to a running daemon.
+- `apps/desktop` — Tauri 2 host + React/TypeScript UI with Monaco and xterm.js;
+  runs in-process or attaches to the same daemon session as MCP.
 - `examples/chip8/*`, `examples/cpm/hello` — original end-to-end projects.
 
 ## Quick start
@@ -61,32 +65,64 @@ Qwen8080 CP/M supports instruction/cycle stepping, 64K side-effect-free memory
 inspection/modification, CPU registers, BDOS terminal input/output and 8080
 disassembly; its snapshot/storage/framebuffer capabilities are honestly absent.
 
+## Shared live sessions (local daemon)
+
+Start the daemon; sessions live in the daemon process and survive frontend
+restarts or exits:
+
+```sh
+cargo run -q -p retro-daemon -- --socket /tmp/openretroide.sock
+# or use RETROIDE_SOCKET / XDG_RUNTIME_DIR fallback
+```
+
+The control channel is newline-delimited JSON carrying the same serializable
+`SessionCommand`/`SessionResponse` contracts. Subscription connections stream
+framed messages with the JSON metadata header followed by raw framebuffer
+pixels, so framebuffer/audio-sized payloads never go through JSON arrays.
+
+Ownership and administration stay separate:
+
+- Creating a session returns a remote owner token and an admin token.
+- Only the current owner can issue execution/mutation commands.
+- Read-only observers attach without ownership.
+- Dropping the owner client pauses by default; sessions created with
+  `OwnerDisconnectPolicy::Continue` keep running.
+- An admin can pause/reset/terminate or transfer/recover ownership even when
+  the previous owner is gone. Transferred leases make the old owner stale.
+- `DaemonClient`, `RemoteSession` and `DaemonSubscription` are reusable Rust
+  client APIs.
+
 ## MCP server
 
 ```sh
 cargo run -q -p retro-mcp
+# attach to a running daemon:
+RETROIDE_SOCKET=/tmp/openretroide.sock cargo run -q -p retro-mcp
+# or: cargo run -q -p retro-mcp -- --socket /tmp/openretroide.sock
 ```
 
 `retro-mcp` speaks MCP JSON-RPC over stdio and exposes tools such as
-`platform.list`, `project.build`, `session.create`, `session.step`,
-`session.run`, `session.events`, `debugger.registers`,
-`debugger.memory.read`, `debugger.memory.write`, `debugger.disassemble`,
-`debugger.breakpoint.set`, `debugger.snapshot`, `input.key` and
-`terminal.input`. Sessions are independent of the desktop app; an MCP agent can
-build, execute and debug both example platforms with no GUI running.
+`platform.list`, `project.build`, `session.create`, `session.list`,
+`session.attach`, `session.step`, `session.run`, `session.events`,
+`debugger.registers`, `debugger.memory.read`, `debugger.memory.write`,
+`debugger.disassemble`, `debugger.breakpoint.set`, `debugger.snapshot`,
+`input.key` and `terminal.input`. In daemon mode, an MCP agent creates and
+drives a session while a human can attach as an observer from OpenRetroIDE.
 
 ## Desktop app
 
 ```sh
 cd apps/desktop/ui && npm install && npm run build
 cd apps/desktop/src-tauri && cargo run
-# or: cd apps/desktop/src-tauri && cargo tauri dev
+# attach the desktop host to a running daemon:
+RETROIDE_SOCKET=/tmp/openretroide.sock cargo run
 ```
 
-The host injects `retro-backends`, stores sessions in `retro-engine`, and
-returns framebuffer pixels as raw binary IPC (`tauri::ipc::Response`), not JSON
-pixel arrays. The React UI uses generated TypeScript contracts from
-`retro-api`:
+The host injects `retro-backends` for in-process sessions or uses
+`DaemonClient` when `RETROIDE_SOCKET` is set. The React UI has a **Live
+sessions** panel to list and attach to daemon sessions, and returns framebuffer
+pixels as raw binary IPC (`tauri::ipc::Response`), not JSON pixel arrays. The
+React UI uses generated TypeScript contracts from `retro-api`:
 
 ```sh
 cargo run -q -p retro-tsgen
@@ -117,8 +153,8 @@ production build and the Tauri host check.
 
 ## Intentional current limits
 
-The future local session daemon is designed for but not implemented; current
-sessions are in-process only. Audio, deterministic replay and profiling are
-reserved capability kinds with no premature interfaces. Qwen8080 storage/disk
+The daemon currently targets local Unix sockets only; remote/network transport
+and crash-safe stale-lease timeouts are future work. Audio, deterministic replay
+and profiling are reserved capability kinds with no premature interfaces. Qwen8080 storage/disk
 tools, Z80/other Qwen8080 machine configurations and the QwenGB adapter are
 future platform work; the adapter/registration boundaries are already in place.

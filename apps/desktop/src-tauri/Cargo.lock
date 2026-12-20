@@ -2371,12 +2371,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "retro-desktop"
+name = "retro-daemon"
 version = "0.1.0"
 dependencies = [
  "retro-api",
  "retro-backends",
  "retro-engine",
+ "retro-platform",
+ "retro-project",
+ "retro-session",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "retro-desktop"
+version = "0.1.0"
+dependencies = [
+ "retro-api",
+ "retro-backends",
+ "retro-daemon",
+ "retro-engine",
+ "retro-project",
  "serde",
  "serde_json",
  "tauri",

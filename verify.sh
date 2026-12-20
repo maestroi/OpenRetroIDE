@@ -17,6 +17,8 @@ cargo run -q -p retro-tsgen -- --check
 echo "verify: feature-gated backend builds"
 cargo check -q -p retro-backends --no-default-features --features chip8
 cargo check -q -p retro-backends --no-default-features --features qwen8080
+cargo check -q -p retro-daemon --no-default-features --features chip8
+cargo check -q -p retro-daemon --no-default-features --features qwen8080
 
 if command -v npm >/dev/null 2>&1; then
   echo "verify: desktop UI production build"
