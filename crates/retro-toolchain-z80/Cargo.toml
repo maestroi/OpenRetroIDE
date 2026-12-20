@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 retro-api = { path = "../retro-api" }
 retro-platform = { path = "../retro-platform" }
-z80-asm = { git = "https://github.com/maestroi/Qwen8080.git", rev = "8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b" }
+z80-asm = { git = "https://github.com/maestroi/Qwen8080.git", rev = "f01c738cd5d22db7bea5556f4a54e6c36c8572f8" }
 
 [dev-dependencies]
 retro-conformance = { path = "../retro-conformance" }

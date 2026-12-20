@@ -7,7 +7,7 @@ Status: Approved
 
 Build a reusable, headless-capable retro development environment whose core is a
 set of standalone Rust crates. The desktop GUI, command-line interface and MCP
-server are thin clients of one engine. Qwen8080, CaveChip-8 and QwenGB remain
+server are thin clients of one engine. Qwen8080, OpenChip-8 and QwenGB remain
 independent repositories consumed through pinned Git dependencies; OpenRetroIDE
 owns adapters, unified platform interfaces and development tooling.
 
@@ -42,7 +42,7 @@ owns adapters, unified platform interfaces and development tooling.
 - `retro-project` — versioned portable project manifests and file operations.
 - `retro-engine` — public facade combining platform/toolchain registries,
   projects, builds and sessions.
-- `retro-platform-chip8`, `retro-toolchain-chip8` — adapters for CaveChip-8 and
+- `retro-platform-chip8`, `retro-toolchain-chip8` — adapters for OpenChip-8 and
   upstream `chip8-asm`.
 - `retro-platform-qwen8080`, `retro-toolchain-qwen8080` — adapters for Qwen8080
   cores and `i8080-asm`.
@@ -61,7 +61,7 @@ emulator-specific type appears in the engine API.
 - `PlatformId`: target machine or execution environment (`chip8`, `cpm`,
   `zx-spectrum`, `gameboy`).
 - `ArchitectureId`: instruction set (`chip8`, `i8080`, `z80`, `lr35902`).
-- `BackendId`: emulator implementation (`cavechip8`, `qwen8080`, `qwengb`).
+- `BackendId`: emulator implementation (`openchip8`, `qwen8080`, `qwengb`).
 - Stable `MachineConfigId` and `ToolchainId` values identify configurations and
   toolchains within platforms.
 - A backend may support multiple platforms and architectures. Registry keys are
@@ -132,7 +132,7 @@ emulator-specific type appears in the engine API.
   tests or CI.
 - `i8080-asm` upstream gains line/column diagnostics, symbols, source maps and
   artifact metadata while preserving its existing API/CLI.
-- CaveChip-8 gains a standalone upstream `chip8-asm` crate and CLI with standard
+- OpenChip-8 gains a standalone upstream `chip8-asm` crate and CLI with standard
   instructions, labels, constants, data/sprite declarations, comments,
   line/column diagnostics, deterministic output, source maps and tests.
 - OpenRetroID adapter crates wrap upstream toolchains only.

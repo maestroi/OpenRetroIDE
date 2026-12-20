@@ -82,9 +82,9 @@ patches, Tauri 2, React + TypeScript, Monaco Editor, xterm.js, MCP stdio,
 
 ## M1 — CHIP-8 vertical slice through headless CLI
 
-### Task 1.1: Upstream `chip8-asm` crate and CLI in CaveChip-8
+### Task 1.1: Upstream `chip8-asm` crate and CLI in OpenChip-8
 
-**Files (CaveChip-8 repository):**
+**Files (OpenChip-8 repository):**
 - Create: `chip8-asm/Cargo.toml`, `chip8-asm/src/lib.rs`
 - Create: `chip8-asm/src/cli.rs`, `chip8-asm/src/bin/chip8-asm.rs`
 - Modify: `Cargo.toml` workspace members
@@ -94,8 +94,8 @@ patches, Tauri 2, React + TypeScript, Monaco Editor, xterm.js, MCP stdio,
   constants/literals, `.db`/`.dw`/`.ds`, comments, diagnostics with line/column,
   deterministic output and source maps.
 - [ ] Implement two-pass assembler with clear diagnostics and optional JSON map.
-- [ ] Implement standalone CLI; preserve existing CaveChip-8 CLI/verify.
-- [ ] Run `cargo test -p chip8-asm` and CaveChip-8 `./verify.sh`.
+- [ ] Implement standalone CLI; preserve existing OpenChip-8 CLI/verify.
+- [ ] Run `cargo test -p chip8-asm` and OpenChip-8 `./verify.sh`.
 
 ### Task 1.2: CHIP-8 platform/toolchain adapters and session runtime
 
@@ -111,7 +111,7 @@ patches, Tauri 2, React + TypeScript, Monaco Editor, xterm.js, MCP stdio,
 - [ ] Implement minimal engine/session runtime with create/start/pause/reset/
   terminate, one owner + admin lease, bounded queues, breakpoints, snapshots,
   metrics, framebuffer/register/memory inspection and source-aware disassembly.
-- [ ] Wrap CaveChip-8 core and upstream `chip8-asm`; fix upstream core bugs
+- [ ] Wrap OpenChip-8 core and upstream `chip8-asm`; fix upstream core bugs
   exposed by test ROMs/examples.
 - [ ] Implement headless CLI commands `platform list`, `build`, `run` and
   `debug` script mode.

@@ -28,7 +28,7 @@ fn font_session() -> Box<dyn BackendSession> {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&FONT_DEMO),
         })
         .unwrap()
@@ -77,11 +77,11 @@ fn adapter_and_session_pass_conformance() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[0x60, 0x05, 0x12, 0x02]),
         })
         .unwrap();
-    retro_conformance::check_session(session.as_mut(), &BackendId::new("cavechip8")).unwrap();
+    retro_conformance::check_session(session.as_mut(), &BackendId::new("openchip8")).unwrap();
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn instruction_cycles_frames_and_timers_are_deterministic() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[
                 0x60, 0x02, // LD V0, 2
                 0xF0, 0x15, // LD DT, V0
@@ -182,7 +182,7 @@ fn halted_cpu_still_advances_timers() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[0x60, 0x02, 0xF0, 0x15, 0x00, 0x00]), // delay 2 then halt
         })
         .unwrap();
@@ -225,7 +225,7 @@ fn memory_is_side_effect_free_and_snapshot_restore_is_atomic() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[0x60, 0x05, 0x12, 0x02]),
         })
         .unwrap();
@@ -292,7 +292,7 @@ fn framebuffer_and_input_are_available() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[
                 0xA2, 0x0C, // LD I, 0x20C
                 0x60, 0x00, // LD V0, 0
@@ -366,7 +366,7 @@ fn fx29_points_i_at_every_font_digit_via_debugger() {
             platform: PlatformId::new("chip8"),
             machine_config: MachineConfigId::new("chip8-standard"),
             architecture: ArchitectureId::new("chip8"),
-            backend: BackendId::new("cavechip8"),
+            backend: BackendId::new("openchip8"),
             program: program(&[0xF0, 0x29, 0x12, 0x00]),
         })
         .unwrap();

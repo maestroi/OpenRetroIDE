@@ -8,7 +8,7 @@ fn input(source: &str) -> BuildInput {
         platform: PlatformId::new("chip8"),
         machine_config: MachineConfigId::new("chip8-standard"),
         architecture: ArchitectureId::new("chip8"),
-        backend: BackendId::new("cavechip8"),
+        backend: BackendId::new("openchip8"),
         toolchain: ToolchainId::new("chip8-asm"),
         output_name: "build/out.ch8".into(),
         origin: Some(0x200),

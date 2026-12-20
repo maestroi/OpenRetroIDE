@@ -22,7 +22,7 @@ are thin clients of the same engine; none of them own emulator state.
   the OS user config directory and are never read by builds, tests or CI.
 - `crates/retro-engine` — thin injected facade used by every frontend.
 - `crates/retro-conformance` — reusable adapter/toolchain conformance suite.
-- `crates/retro-platform-chip8`, `crates/retro-toolchain-chip8` — CaveChip-8
+- `crates/retro-platform-chip8`, `crates/retro-toolchain-chip8` — OpenChip-8
   adapter and upstream `chip8-asm` adapter.
 - `crates/retro-platform-qwen8080`, `crates/retro-toolchain-qwen8080` —
   Qwen8080 CP/M adapter and upstream `i8080-asm` adapter.
@@ -134,8 +134,8 @@ cargo run -q -p retro-tsgen -- --check
 Emulator repositories remain independent and are consumed through pinned Git
 revisions in each adapter's `Cargo.toml`:
 
-- CaveChip-8 `c9896d3ef8b167411ac7b7f454b8d1ddefd202da`
-- Qwen8080 `8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b`
+- OpenChip-8 `c9896d3ef8b167411ac7b7f454b8d1ddefd202da`
+- Qwen8080 `f01c738cd5d22db7bea5556f4a54e6c36c8572f8`
 
 For simultaneous local development against sibling checkouts, copy
 `.cargo/config.toml.example` to `.cargo/config.toml` (gitignored). This keeps

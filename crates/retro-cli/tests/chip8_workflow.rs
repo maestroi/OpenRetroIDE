@@ -62,7 +62,7 @@ fn platform_list_shows_chip8_composition() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("platform chip8"));
     assert!(text.contains("machine chip8-standard"));
-    assert!(text.contains("backend cavechip8"));
+    assert!(text.contains("backend openchip8"));
     assert!(text.contains("toolchain chip8-asm"));
 }
 
@@ -201,7 +201,7 @@ fn build_error_reports_source_line_and_column_and_writes_no_artifact() {
          platform = \"chip8\"\n\
          machine = \"chip8-standard\"\n\
          architecture = \"chip8\"\n\
-         backend = \"cavechip8\"\n\
+         backend = \"openchip8\"\n\
          toolchain = \"chip8-asm\"\n\
          [build]\n\
          sources = [\"src/main.asm\"]\n\

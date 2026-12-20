@@ -371,7 +371,7 @@ mod tests {
                 platform: "chip8".into(),
                 machine: "chip8-standard".into(),
                 architecture: "chip8".into(),
-                backend: "cavechip8".into(),
+                backend: "openchip8".into(),
                 toolchain: "chip8-asm".into(),
             },
             build: BuildSection {

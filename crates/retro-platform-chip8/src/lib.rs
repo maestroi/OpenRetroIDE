@@ -1,4 +1,4 @@
-//! CaveChip-8 platform and CHIP-8 architecture adapters. All emulator state
+//! OpenChip-8 platform and CHIP-8 architecture adapters. All emulator state
 //! stays private to this crate; only the SPI capability types cross the boundary.
 
 use chip8_core::Cpu;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub const PLATFORM_ID: &str = "chip8";
 pub const MACHINE_CONFIG_ID: &str = "chip8-standard";
 pub const ARCHITECTURE_ID: &str = "chip8";
-pub const BACKEND_ID: &str = "cavechip8";
+pub const BACKEND_ID: &str = "openchip8";
 pub const INSTRUCTIONS_PER_FRAME: u64 = 500;
 
 fn register_descriptors() -> Vec<RegisterDescriptor> {
@@ -272,7 +272,7 @@ impl PlatformAdapter for Chip8Adapter {
         AdapterDescriptor {
             backend: BackendDescriptor {
                 id: backend_id.clone(),
-                name: "CaveChip-8".into(),
+                name: "OpenChip-8".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 platforms: vec![PlatformId::new(PLATFORM_ID)],
                 architectures: vec![ArchitectureId::new(ARCHITECTURE_ID)],
@@ -310,7 +310,7 @@ fn validate_request(request: &BackendCreateRequest) -> Result<(), SessionError> 
     {
         return Err(SessionError::InvalidRequest {
             message: format!(
-                "CaveChip-8 does not support {}/{}/{}/{}",
+                "OpenChip-8 does not support {}/{}/{}/{}",
                 request.platform, request.machine_config, request.architecture, request.backend
             ),
         });
@@ -885,7 +885,7 @@ impl BackendSession for Chip8Session {
     fn descriptor(&self) -> BackendDescriptor {
         BackendDescriptor {
             id: BackendId::new(BACKEND_ID),
-            name: "CaveChip-8".into(),
+            name: "OpenChip-8".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             platforms: vec![PlatformId::new(PLATFORM_ID)],
             architectures: vec![ArchitectureId::new(ARCHITECTURE_ID)],

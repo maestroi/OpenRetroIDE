@@ -8,7 +8,7 @@ retro-api = { path = "../retro-api" }
 retro-platform = { path = "../retro-platform" }
 serde.workspace = true
 serde_json.workspace = true
-chip8-core = { git = "https://github.com/maestroi/CaveChip-8.git", rev = "b1b07f2" }
+chip8-core = { git = "https://github.com/maestroi/OpenChip-8.git", rev = "5d5d86c" }
 
 [dev-dependencies]
 retro-conformance = { path = "../retro-conformance" }

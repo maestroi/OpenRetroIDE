@@ -294,12 +294,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chip8-asm"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
+source = "git+https://github.com/maestroi/OpenChip-8.git?rev=5d5d86c#5d5d86cd661b25f938fcf15e6f8bbc1a5b138ee2"
 
 [[package]]
 name = "chip8-core"
 version = "0.1.0"
-source = "git+https://github.com/maestroi/CaveChip-8.git?rev=b1b07f2#b1b07f2b797fd5e4e6b703f6f221da8e4da00322"
+source = "git+https://github.com/maestroi/OpenChip-8.git?rev=5d5d86c#5d5d86cd661b25f938fcf15e6f8bbc1a5b138ee2"
 
 [[package]]
 name = "combine"
@@ -1305,12 +1305,12 @@ dependencies = [
 [[package]]
 name = "i8080-asm"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
+source = "git+https://github.com/maestroi/Qwen8080.git?rev=f01c738cd5d22db7bea5556f4a54e6c36c8572f8#f01c738cd5d22db7bea5556f4a54e6c36c8572f8"
 
 [[package]]
 name = "i8080-cli"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
+source = "git+https://github.com/maestroi/Qwen8080.git?rev=f01c738cd5d22db7bea5556f4a54e6c36c8572f8#f01c738cd5d22db7bea5556f4a54e6c36c8572f8"
 dependencies = [
  "crossterm",
  "i8080-asm",
@@ -1320,7 +1320,7 @@ dependencies = [
 [[package]]
 name = "i8080-core"
 version = "0.4.0"
-source = "git+https://github.com/maestroi/Qwen8080.git?rev=8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b#8af8e5464fdb54eb00e13cbb9a67af5a5cdb0f9b"
+source = "git+https://github.com/maestroi/Qwen8080.git?rev=f01c738cd5d22db7bea5556f4a54e6c36c8572f8#f01c738cd5d22db7bea5556f4a54e6c36c8572f8"
 
 [[package]]
 name = "ico"
@@ -2359,6 +2359,7 @@ dependencies = [
  "retro-platform-qwen8080",
  "retro-toolchain-chip8",
  "retro-toolchain-qwen8080",
+ "retro-toolchain-z80",
 ]
 
 [[package]]
@@ -2477,6 +2478,15 @@ dependencies = [
  "i8080-asm",
  "retro-api",
  "retro-platform",
+]
+
+[[package]]
+name = "retro-toolchain-z80"
+version = "0.1.0"
+dependencies = [
+ "retro-api",
+ "retro-platform",
+ "z80-asm",
 ]
 
 [[package]]
@@ -4221,6 +4231,11 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "z80-asm"
+version = "0.4.0"
+source = "git+https://github.com/maestroi/Qwen8080.git?rev=f01c738cd5d22db7bea5556f4a54e6c36c8572f8#f01c738cd5d22db7bea5556f4a54e6c36c8572f8"
 
 [[package]]
 name = "zerofrom"
