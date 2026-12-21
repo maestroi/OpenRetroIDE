@@ -331,6 +331,11 @@ struct Subscriber {
 
 type WatchpointBefore = (usize, u64, String, usize, Option<Vec<u8>>);
 
+enum ConditionStop {
+    Hit(ExecutionDelta),
+    Failed(SessionError),
+}
+
 struct ActiveRun {
     reply: Sender<Result<SessionResponse, SessionError>>,
     request: RunRequest,
@@ -379,6 +384,7 @@ pub enum AdminAction {
 
 struct Worker {
     session_id: SessionId,
+    manager: Arc<ManagerInner>,
     platform: PlatformId,
     machine_config: MachineConfigId,
     architecture: ArchitectureId,
@@ -706,12 +712,20 @@ impl Worker {
             if !wp.spec.enabled || !wp.spec.on_write {
                 continue;
             }
-            let new = self
+            let readable = self
                 .backend
                 .memory()
-                .and_then(|m| m.read_memory(&space, wp.spec.address, len).ok())
-                .unwrap_or_default();
-            if old.as_deref() != Some(new.as_slice()) {
+                .and_then(|m| m.read_memory(&space, wp.spec.address, len).ok());
+            // A range that cannot be read before or after the instruction did
+            // not change. Treating a failed read as an empty write made every
+            // unmapped watchpoint fire on the first step.
+            let changed = match (&old, &readable) {
+                (None, None) => false,
+                (Some(before), Some(after)) => before != after,
+                _ => true,
+            };
+            if changed {
+                let new = readable.unwrap_or_default();
                 let pc = self.current_pc().unwrap_or(0);
                 let position = self.position.clone();
                 self.emit(
@@ -844,6 +858,50 @@ impl Worker {
         Ok((delta, None, wp))
     }
 
+    /// One halted quantum. `cycles == 1` also checks watchpoints, so a
+    /// breakpoint or watchpoint is observed before the next instruction.
+    /// A larger budget is only used when no debug stop is armed; otherwise
+    /// the backend would execute past the stop inside the chunk.
+    fn step_halted_cycles(
+        &mut self,
+        cycles: u64,
+    ) -> Result<Option<(ExecutionDelta, Option<WatchpointView>, bool)>, SessionError> {
+        let before = self.position.clone();
+        let watched = if cycles <= 1 {
+            self.watchpoint_snapshot()
+        } else {
+            Vec::new()
+        };
+        let Some(delta) = self
+            .backend
+            .execution()
+            .and_then(|execution| execution.step_cycles(cycles).ok())
+        else {
+            return Ok(None);
+        };
+        let stagnant = delta.instructions == 0
+            && delta.cycles == 0
+            && delta.frames == 0
+            && delta.position == before;
+        self.position = delta.position.clone();
+        self.halted = delta.halted;
+        self.cpu_halted = delta.halted;
+        let watchpoint = if watched.is_empty() {
+            None
+        } else {
+            self.check_watchpoints(watched)?
+        };
+        Ok(Some((delta, watchpoint, stagnant)))
+    }
+
+    fn halted_quantum(&self, unrestricted: u64) -> u64 {
+        if self.debug_stops_armed() {
+            1
+        } else {
+            unrestricted.max(1)
+        }
+    }
+
     fn advance_active_chunk(&mut self) {
         let Some(run) = self.active_run.as_ref() else {
             return;
@@ -872,19 +930,12 @@ impl Worker {
         if let RunRequest::UntilCondition { condition, .. } = &request {
             match self.check_condition(condition) {
                 Ok(true) => {
-                    let delta = ExecutionDelta {
-                        position: self.position.clone(),
-                        instructions: self.position.instructions - start_position.instructions,
-                        cycles: self.position.virtual_cycles - start_position.virtual_cycles,
-                        frames: self.position.frames - start_position.frames,
-                        halted: self.halted,
-                    };
-                    completed = Some((StopReason::Condition, delta));
+                    completed = Some((StopReason::Condition, self.make_run_delta(&start_position)));
                 }
                 Ok(false) => {}
-                Err(_) => {
-                    let delta = ExecutionDelta::default();
-                    completed = Some((StopReason::BudgetExhausted, delta));
+                Err(error) => {
+                    self.fail_active_run(error);
+                    return;
                 }
             }
         }
@@ -948,48 +999,49 @@ impl Worker {
                 run.skip_first_breakpoint = false;
             }
 
-            // Halted CPU: timers/peripherals may still advance. Try cycle
-            // advancement when the backend offers it; otherwise stop cleanly.
+            // Halted CPU: timers/peripherals may still advance. With a
+            // breakpoint or watchpoint armed, advance one cycle at a time so
+            // the next loop check happens before that instruction executes.
             if self.halted {
-                let can_advance = self.backend.execution().and_then(|e| {
-                    if e.state().halted {
-                        let chunk_cycles = batch.max_cycles.min(10_000);
-                        e.step_cycles(chunk_cycles).ok()
-                    } else {
-                        None
-                    }
-                });
-                match can_advance {
-                    Some(delta) => {
-                        let progress = delta.instructions > 0
-                            || delta.cycles > 0
-                            || delta.frames > 0
-                            || delta.position != self.position;
-                        self.position = delta.position.clone();
-                        self.halted = delta.halted;
-                        self.cpu_halted = delta.halted;
-                        cycles_in_chunk += delta.cycles.max(1);
-                        if !progress {
+                let quantum = self.halted_quantum(batch.max_cycles.min(10_000));
+                match self.step_halted_cycles(quantum) {
+                    Ok(Some((delta, watchpoint, stagnant))) => {
+                        if stagnant {
                             completed =
                                 Some((StopReason::Halted, self.make_run_delta(&start_position)));
                             break;
                         }
+                        cycles_in_chunk += delta.cycles.max(1);
                         self.observe_after_step();
-                        if let RunRequest::UntilCondition { condition, .. } = &request {
-                            if matches!(self.check_condition(condition), Ok(true)) {
-                                completed = Some((
-                                    StopReason::Condition,
-                                    self.make_run_delta(&start_position),
-                                ));
-                                break;
+                        if watchpoint.is_some() {
+                            completed = Some((
+                                StopReason::Watchpoint,
+                                self.make_run_delta(&start_position),
+                            ));
+                            break;
+                        }
+                        if let Some(done) = self.condition_stop(&request, &start_position) {
+                            match done {
+                                ConditionStop::Hit(delta) => {
+                                    completed = Some((StopReason::Condition, delta));
+                                    break;
+                                }
+                                ConditionStop::Failed(error) => {
+                                    self.fail_active_run(error);
+                                    return;
+                                }
                             }
                         }
                         continue;
                     }
-                    None => {
+                    Ok(None) => {
                         completed =
                             Some((StopReason::Halted, self.make_run_delta(&start_position)));
                         break;
+                    }
+                    Err(error) => {
+                        self.fail_active_run(error);
+                        return;
                     }
                 }
             }
@@ -997,44 +1049,46 @@ impl Worker {
             let before_position = self.position.clone();
             match self.step_one_instruction(true) {
                 Ok((delta, _bp, wp)) => {
-                    instructions_in_chunk += 1;
-                    cycles_in_chunk += delta.cycles.max(1);
+                    let stagnant = self.position == before_position
+                        && delta.cycles == 0
+                        && delta.instructions == 0;
+                    if !stagnant {
+                        instructions_in_chunk += 1;
+                        cycles_in_chunk += delta.cycles.max(1);
+                    }
                     self.observe_after_step();
-                    if let Some(wp) = wp {
-                        self.emit_stop(StopReason::Watchpoint);
+                    if wp.is_some() {
                         completed =
                             Some((StopReason::Watchpoint, self.make_run_delta(&start_position)));
-                        let _ = wp;
                         break;
                     }
-                    if self.position == before_position
-                        && delta.cycles == 0
-                        && delta.instructions == 0
-                    {
+                    if stagnant {
+                        if self.halted {
+                            // `step_instruction` is a no-op while halted. The
+                            // next iteration uses `step_cycles`, which can
+                            // still service a halt-wait interrupt.
+                            continue;
+                        }
                         completed =
                             Some((StopReason::Halted, self.make_run_delta(&start_position)));
                         break;
                     }
                 }
-                Err(SessionError::UnsupportedCapability { .. }) => {
-                    completed = Some((
-                        StopReason::BudgetExhausted,
-                        self.make_run_delta(&start_position),
-                    ));
-                    break;
-                }
-                Err(_) => {
-                    completed = Some((
-                        StopReason::BudgetExhausted,
-                        self.make_run_delta(&start_position),
-                    ));
-                    break;
+                Err(error) => {
+                    self.fail_active_run(error);
+                    return;
                 }
             }
-            if let RunRequest::UntilCondition { condition, .. } = &request {
-                if matches!(self.check_condition(condition), Ok(true)) {
-                    completed = Some((StopReason::Condition, self.make_run_delta(&start_position)));
-                    break;
+            if let Some(done) = self.condition_stop(&request, &start_position) {
+                match done {
+                    ConditionStop::Hit(delta) => {
+                        completed = Some((StopReason::Condition, delta));
+                        break;
+                    }
+                    ConditionStop::Failed(error) => {
+                        self.fail_active_run(error);
+                        return;
+                    }
                 }
             }
         }
@@ -1060,6 +1114,33 @@ impl Worker {
         }
     }
 
+    fn at_breakpoint(&mut self) -> bool {
+        self.current_pc()
+            .is_some_and(|pc| self.has_breakpoint_at(pc).is_some())
+    }
+
+    fn debug_stops_armed(&self) -> bool {
+        self.breakpoints.iter().any(|bp| bp.spec.enabled)
+            || self.watchpoints.iter().any(|wp| wp.spec.enabled)
+    }
+
+    /// `Ok(true)` when an until-condition run has matched. Errors are returned
+    /// to the caller instead of being reported as an exhausted budget.
+    fn condition_stop(
+        &mut self,
+        request: &RunRequest,
+        start: &ExecutionPosition,
+    ) -> Option<ConditionStop> {
+        let RunRequest::UntilCondition { condition, .. } = request else {
+            return None;
+        };
+        match self.check_condition(condition) {
+            Ok(true) => Some(ConditionStop::Hit(self.make_run_delta(start))),
+            Ok(false) => None,
+            Err(error) => Some(ConditionStop::Failed(error)),
+        }
+    }
+
     fn finish_active_run(&mut self, reason: StopReason, delta: ExecutionDelta) {
         if let Some(run) = self.active_run.take() {
             if self.state != SessionState::Terminated {
@@ -1079,6 +1160,38 @@ impl Worker {
         }
     }
 
+    fn fail_active_run(&mut self, error: SessionError) {
+        if let Some(run) = self.active_run.take() {
+            if self.state != SessionState::Terminated {
+                self.state = SessionState::Paused;
+                self.revision += 1;
+                self.emit_state();
+                self.emit_stop(StopReason::Paused);
+            }
+            let _ = run.reply.send(Err(error));
+        }
+    }
+
+    fn pause_background(&mut self, reason: StopReason) {
+        if self.state != SessionState::Running || self.active_run.is_some() {
+            return;
+        }
+        self.state = SessionState::Paused;
+        self.revision += 1;
+        self.emit_state();
+        self.emit_stop(reason);
+    }
+
+    fn reap_closed_subscribers(&mut self) {
+        self.subscribers.retain(|sub| {
+            sub.queue
+                .inner
+                .lock()
+                .map(|inner| !inner.closed)
+                .unwrap_or(false)
+        });
+    }
+
     fn advance_background_chunk(&mut self) {
         let start_position = self.position.clone();
         let batch = self.settings.batch.clone();
@@ -1091,18 +1204,47 @@ impl Worker {
             && self.position.frames.saturating_sub(start_position.frames) < batch.max_frames
         {
             if self.halted {
-                let advanced = self
-                    .backend
-                    .execution()
-                    .and_then(|e| e.step_cycles(batch.max_cycles.min(10_000)).ok());
-                if let Some(delta) = advanced {
-                    self.position = delta.position;
-                    self.halted = delta.halted;
-                    self.cpu_halted = delta.halted;
-                    self.observe_after_step();
-                    continue;
+                if let Some(pc) = self.current_pc() {
+                    if let Some(bp) = self.has_breakpoint_at(pc).cloned() {
+                        self.state = SessionState::Paused;
+                        self.revision += 1;
+                        self.emit_state();
+                        self.emit(
+                            SessionEventPayload::BreakpointHit {
+                                breakpoint_id: bp.id,
+                                address: bp.spec.address,
+                                pc,
+                                position: self.position.clone(),
+                                source: bp.spec.source.clone(),
+                            },
+                            None,
+                        );
+                        self.emit_stop(StopReason::Breakpoint);
+                        break;
+                    }
                 }
-                break;
+                let quantum = self.halted_quantum(batch.max_cycles.min(10_000));
+                match self.step_halted_cycles(quantum) {
+                    Ok(Some((delta, watchpoint, stagnant))) => {
+                        if stagnant {
+                            // The backend cannot advance a halted machine.
+                            // Spinning here never returns to the command queue.
+                            self.pause_background(StopReason::Halted);
+                            break;
+                        }
+                        cycles += delta.cycles.max(1);
+                        self.observe_after_step();
+                        if watchpoint.is_some() {
+                            self.pause_background(StopReason::Watchpoint);
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {
+                        self.pause_background(StopReason::Halted);
+                        break;
+                    }
+                }
             }
             if let Some(pc) = self.current_pc() {
                 if let Some(bp) = self.has_breakpoint_at(pc).cloned() {
@@ -1125,14 +1267,27 @@ impl Worker {
             }
             match self.step_one_instruction(true) {
                 Ok((delta, _bp, wp)) => {
-                    instructions += 1;
-                    cycles += delta.cycles;
+                    let stagnant =
+                        delta.instructions == 0 && delta.cycles == 0 && delta.frames == 0;
+                    if !stagnant {
+                        instructions += 1;
+                        cycles += delta.cycles;
+                    }
                     self.observe_after_step();
                     if wp.is_some() {
                         self.state = SessionState::Paused;
                         self.revision += 1;
                         self.emit_state();
                         self.emit_stop(StopReason::Watchpoint);
+                        break;
+                    }
+                    if stagnant {
+                        if self.halted {
+                            // The next loop iteration advances peripherals, or
+                            // pauses when the backend cannot make progress.
+                            continue;
+                        }
+                        self.pause_background(StopReason::Halted);
                         break;
                     }
                 }
@@ -1328,6 +1483,9 @@ impl Worker {
                     self.emit(SessionEventPayload::Terminated, None);
                     self.emit_stop(StopReason::Terminated);
                 }
+                // Leave the command loop so the backend and thread are dropped.
+                // The manager joins or detaches this worker on the way out.
+                self.shutdown = true;
                 Ok(None)
             }
             AdminAction::RecoverOwner => {
@@ -1762,22 +1920,19 @@ impl Worker {
         match request.unit {
             StepUnit::Instruction => {
                 let start = self.position.clone();
-                let mut last = ExecutionDelta::default();
                 for _ in 0..request.count {
-                    let (delta, _bp, wp) = self.step_one_instruction(true)?;
-                    last = delta;
-                    if wp.is_some() {
+                    if self.position != start && self.at_breakpoint() {
+                        break;
+                    }
+                    let (_delta, _bp, wp) = self.step_one_instruction(true)?;
+                    if wp.is_some() || (self.position != start && self.at_breakpoint()) {
                         break;
                     }
                 }
-                if last == ExecutionDelta::default() {
-                    last = self.make_run_delta(&start);
-                }
-                Ok(last)
+                Ok(self.make_run_delta(&start))
             }
             StepUnit::VirtualCycles => {
                 let start = self.position.clone();
-                let mut last = ExecutionDelta::default();
                 let mut guard = 0u64;
                 while self
                     .position
@@ -1787,41 +1942,65 @@ impl Worker {
                     && guard < request.count.max(1).saturating_mul(32).max(1)
                 {
                     guard += 1;
+                    if self.position != start && self.at_breakpoint() {
+                        break;
+                    }
                     if self.halted {
                         let remaining = request.count.saturating_sub(
                             self.position
                                 .virtual_cycles
                                 .saturating_sub(start.virtual_cycles),
                         );
-                        if let Some(delta) = self
-                            .backend
-                            .execution()
-                            .and_then(|e| e.step_cycles(remaining).ok())
-                        {
-                            self.position = delta.position.clone();
-                            self.halted = delta.halted;
-                            self.cpu_halted = delta.halted;
-                            last = delta;
-                            if last.cycles == 0 && last.position == start {
-                                break;
+                        let quantum = self.halted_quantum(remaining);
+                        match self.step_halted_cycles(quantum) {
+                            Ok(Some((_, watchpoint, stagnant))) => {
+                                if stagnant || watchpoint.is_some() {
+                                    break;
+                                }
+                                continue;
                             }
-                            continue;
+                            _ => break,
                         }
-                        break;
                     }
-                    let (delta, _bp, wp) = self.step_one_instruction(true)?;
-                    last = delta;
-                    if wp.is_some() {
+                    let (_delta, _bp, wp) = self.step_one_instruction(true)?;
+                    if wp.is_some() || self.at_breakpoint() {
                         break;
                     }
                 }
-                if last == ExecutionDelta::default() {
-                    last = self.make_run_delta(&start);
-                }
-                Ok(last)
+                Ok(self.make_run_delta(&start))
             }
             StepUnit::Frames => {
                 let start = self.position.clone();
+                if self.debug_stops_armed() {
+                    let target = start.frames.saturating_add(request.count);
+                    let mut guard = 0u64;
+                    let limit = request.count.saturating_mul(200_000).max(1);
+                    while self.position.frames < target && guard < limit {
+                        guard += 1;
+                        if self.position != start && self.at_breakpoint() {
+                            break;
+                        }
+                        if self.halted {
+                            match self.step_halted_cycles(1) {
+                                Ok(Some((_, watchpoint, stagnant))) => {
+                                    if stagnant || watchpoint.is_some() {
+                                        break;
+                                    }
+                                }
+                                _ => break,
+                            }
+                        } else {
+                            let (_delta, _bp, wp) = self.step_one_instruction(true)?;
+                            if wp.is_some() {
+                                break;
+                            }
+                        }
+                        if self.position != start && self.at_breakpoint() {
+                            break;
+                        }
+                    }
+                    return Ok(self.make_run_delta(&start));
+                }
                 let delta = self
                     .backend
                     .execution()
@@ -1848,8 +2027,11 @@ impl Worker {
 }
 
 fn worker_loop(mut worker: Worker, rx: Receiver<WorkerMessage>) {
+    let manager = Arc::clone(&worker.manager);
+    let session_key = worker.session_id.0.clone();
     worker.init_memory_observations();
     loop {
+        worker.reap_closed_subscribers();
         if worker.shutdown {
             break;
         }
@@ -1887,6 +2069,16 @@ fn worker_loop(mut worker: Worker, rx: Receiver<WorkerMessage>) {
     // Close remaining observers so no frontend waits forever.
     for sub in worker.subscribers.drain(..) {
         sub.queue.close();
+    }
+    // Drop the command channel before the map entry disappears. Callers that
+    // observe a zero worker count must get SessionTerminated, not a reply
+    // that nobody will ever read.
+    drop(rx);
+    // Detach if this thread is exiting itself. `shutdown` may already have
+    // removed the entry and be joining us; removing a missing key is fine.
+    let removed = manager.workers.lock().unwrap().remove(&session_key);
+    if let Some(entry) = removed {
+        drop(entry.join);
     }
 }
 
@@ -2015,6 +2207,7 @@ impl SessionManager {
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             session_id: session_id.clone(),
+            manager: Arc::clone(&self.inner),
             platform: request.platform.clone(),
             machine_config: request.machine_config.clone(),
             architecture: request.architecture.clone(),
@@ -2281,12 +2474,33 @@ impl SessionObserver {
         }
     }
     pub fn session_info(&self) -> Result<SessionInfo, SessionError> {
-        // No explicit session-info command in the wire enum yet; the first
-        // resync carries it. For now capabilities + metrics are available and
-        // callers may use a fresh subscription for info.
-        Err(SessionError::InvalidRequest {
-            message: "session_info requires subscription resync".into(),
-        })
+        // The initial subscription resync is the consistent session snapshot.
+        // Lifecycle events are not required; the resync itself is not filtered.
+        let sub = self.subscribe(
+            EventFilter {
+                include_cpu: false,
+                include_memory: false,
+                include_framebuffer: false,
+                include_terminal: false,
+                include_debugger: false,
+                include_metrics: false,
+                include_lifecycle: false,
+            },
+            2,
+        )?;
+        match sub.recv_timeout(Duration::from_secs(2)) {
+            Ok(SubscriptionMessage::Resync { info, .. }) => Ok(info),
+            Ok(_) => Err(SessionError::InvalidRequest {
+                message: "session did not return initial state".into(),
+            }),
+            Err(SubscriptionWaitError::Timeout) => Err(SessionError::TemporarilyUnavailable {
+                capability: CapabilityKind::Metrics,
+                reason: "session did not respond to info request".into(),
+            }),
+            Err(SubscriptionWaitError::Closed) => Err(SessionError::SessionTerminated {
+                session_id: self.client.session_id.clone(),
+            }),
+        }
     }
 }
 

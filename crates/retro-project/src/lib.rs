@@ -210,6 +210,179 @@ impl Project {
         })
     }
 
+    pub fn save_manifest(&self) -> Result<(), ProjectError> {
+        let text = manifest_to_toml(&self.manifest)?;
+        let path = self.root.join(MANIFEST_FILE);
+        std::fs::write(&path, text).map_err(|e| ProjectError::Io {
+            path,
+            message: e.to_string(),
+        })
+    }
+
+    /// Create a new file. Existing files are left untouched.
+    pub fn create_file(
+        &mut self,
+        relative: &str,
+        bytes: &[u8],
+        include_in_build: bool,
+    ) -> Result<(), ProjectError> {
+        let path = self.resolve(relative)?;
+        if path.exists() {
+            return Err(ProjectError::Invalid {
+                message: format!("{relative} already exists"),
+            });
+        }
+        self.write_file(relative, bytes)?;
+        if include_in_build
+            && !self
+                .manifest
+                .build
+                .sources
+                .iter()
+                .any(|source| source == relative)
+        {
+            self.manifest.build.sources.push(relative.to_string());
+            self.save_manifest()?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_file(&mut self, relative: &str) -> Result<(), ProjectError> {
+        if relative == MANIFEST_FILE {
+            return Err(ProjectError::Invalid {
+                message: "retroide.toml stays with the project and cannot be deleted here".into(),
+            });
+        }
+        let path = self.resolve(relative)?;
+        if !path.exists() {
+            return Err(ProjectError::Io {
+                path,
+                message: "file not found".into(),
+            });
+        }
+        if path.is_dir() {
+            return Err(ProjectError::Invalid {
+                message: "folders cannot be deleted from the project explorer".into(),
+            });
+        }
+        let is_source = self
+            .manifest
+            .build
+            .sources
+            .iter()
+            .any(|source| source == relative);
+        if is_source && self.manifest.build.sources.len() == 1 {
+            return Err(ProjectError::Invalid {
+                message: "a project must keep at least one source file".into(),
+            });
+        }
+        std::fs::remove_file(&path).map_err(|e| ProjectError::Io {
+            path,
+            message: e.to_string(),
+        })?;
+        if is_source {
+            self.manifest
+                .build
+                .sources
+                .retain(|source| source != relative);
+            self.save_manifest()?;
+        }
+        Ok(())
+    }
+
+    pub fn rename_file(&mut self, from: &str, to: &str) -> Result<(), ProjectError> {
+        if from == MANIFEST_FILE || to == MANIFEST_FILE {
+            return Err(ProjectError::Invalid {
+                message: "retroide.toml cannot be renamed".into(),
+            });
+        }
+        if from == to {
+            return Ok(());
+        }
+        let source = self.resolve(from)?;
+        let destination = self.resolve(to)?;
+        if !source.exists() {
+            return Err(ProjectError::Io {
+                path: source,
+                message: "file not found".into(),
+            });
+        }
+        if destination.exists() {
+            return Err(ProjectError::Invalid {
+                message: format!("{to} already exists"),
+            });
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| ProjectError::Io {
+                path: parent.to_path_buf(),
+                message: e.to_string(),
+            })?;
+        }
+        std::fs::rename(&source, &destination).map_err(|e| ProjectError::Io {
+            path: source,
+            message: e.to_string(),
+        })?;
+        let mut changed = false;
+        for entry in &mut self.manifest.build.sources {
+            if entry == from {
+                *entry = to.to_string();
+                changed = true;
+            }
+        }
+        if self.manifest.build.output == from {
+            self.manifest.build.output = to.to_string();
+            changed = true;
+        }
+        if changed {
+            self.save_manifest()?;
+        }
+        Ok(())
+    }
+
+    /// Generated programs under the manifest output path. The explorer lists
+    /// these separately from source files; `list_files` still skips `build/`.
+    pub fn list_artifacts(&self) -> Result<Vec<(String, u64)>, ProjectError> {
+        let mut found = BTreeMap::new();
+        let output = &self.manifest.build.output;
+        let output_path = self.resolve(output)?;
+        if output_path.is_file() {
+            let len = std::fs::metadata(&output_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            found.insert(output.clone(), len);
+        }
+        if let Some(parent) = Path::new(output).parent() {
+            if !parent.as_os_str().is_empty() {
+                let dir = self.root.join(parent);
+                if dir.is_dir() {
+                    let entries = std::fs::read_dir(&dir).map_err(|e| ProjectError::Io {
+                        path: dir.clone(),
+                        message: e.to_string(),
+                    })?;
+                    for entry in entries {
+                        let entry = entry.map_err(|e| ProjectError::Io {
+                            path: dir.clone(),
+                            message: e.to_string(),
+                        })?;
+                        if !entry.path().is_file() {
+                            continue;
+                        }
+                        let relative = parent
+                            .join(entry.file_name())
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        if validate_relative_path(&relative).is_err() {
+                            continue;
+                        }
+                        let len = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+                        found.insert(relative, len);
+                    }
+                }
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
     pub fn read_source_files(&self) -> Result<Vec<SourceFile>, ProjectError> {
         let mut sources = Vec::new();
         for path in &self.manifest.build.sources {
@@ -309,6 +482,7 @@ pub fn write_project(
 /// Personal IDE settings are deliberately outside the project manifest schema
 /// and project directory. None of the build/project operations read this file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UserSettings {
     pub theme: String,
     pub recent_projects: Vec<String>,
@@ -463,6 +637,80 @@ mod tests {
             std::fs::read_to_string(&settings_path).unwrap(),
             r#"{"theme":"dark"}"#
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_rename_and_delete_update_sources() {
+        let dir =
+            std::env::temp_dir().join(format!("retro-project-files-test-{}", uuid::Uuid::new_v4()));
+        write_project(
+            &dir,
+            &sample_manifest(),
+            &BTreeMap::from([("src/main.asm".into(), b"CLS\n".to_vec())]),
+        )
+        .unwrap();
+        let mut project = Project::open(&dir).unwrap();
+        project
+            .create_file("src/extra.asm", b"RET\n", true)
+            .unwrap();
+        assert!(project
+            .manifest()
+            .build
+            .sources
+            .iter()
+            .any(|source| source == "src/extra.asm"));
+        project
+            .rename_file("src/extra.asm", "src/helper.asm")
+            .unwrap();
+        assert!(project
+            .manifest()
+            .build
+            .sources
+            .iter()
+            .any(|source| source == "src/helper.asm"));
+        assert!(!dir.join("src/extra.asm").exists());
+        project.delete_file("src/helper.asm").unwrap();
+        assert!(!project
+            .manifest()
+            .build
+            .sources
+            .iter()
+            .any(|source| source == "src/helper.asm"));
+        let err = project.delete_file("src/main.asm").unwrap_err();
+        assert!(matches!(err, ProjectError::Invalid { .. }));
+        assert!(dir.join("src/main.asm").exists());
+        let err = project.delete_file(MANIFEST_FILE).unwrap_err();
+        assert!(matches!(err, ProjectError::Invalid { .. }));
+        let err = project
+            .rename_file("src/main.asm", "../escape.asm")
+            .unwrap_err();
+        assert!(matches!(err, ProjectError::OutsideProject { .. }));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_generated_artifacts_without_exposing_them_as_sources() {
+        let dir = std::env::temp_dir().join(format!(
+            "retro-project-artifact-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        write_project(
+            &dir,
+            &sample_manifest(),
+            &BTreeMap::from([("src/main.asm".into(), b"CLS\n".to_vec())]),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        std::fs::write(dir.join("build/hello.ch8"), [1, 2, 3]).unwrap();
+        let project = Project::open(&dir).unwrap();
+        let artifacts = project.list_artifacts().unwrap();
+        assert_eq!(artifacts, vec![("build/hello.ch8".into(), 3)]);
+        assert!(!project
+            .list_files()
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with("build/")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

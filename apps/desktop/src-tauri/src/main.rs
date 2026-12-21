@@ -7,10 +7,14 @@ use retro_engine::{
     Engine, EventFilter, SessionAdmin, SessionObserver, SessionOwner, Subscription,
     SubscriptionMessage,
 };
-use retro_project::Project;
+use retro_platform::{PlatformDescriptor, ToolchainDescriptor};
+use retro_project::{load_user_settings, save_user_settings, Project, UserSettings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+mod templates;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -56,13 +60,7 @@ enum HostSession {
 impl HostSession {
     fn info(&self) -> Result<SessionInfo, String> {
         match self {
-            HostSession::Local { observer, .. } => {
-                let sub = observer.subscribe(EventFilter::default(), 4).map_err(err)?;
-                match sub.recv_timeout(std::time::Duration::from_secs(1)) {
-                    Ok(SubscriptionMessage::Resync { info, .. }) => Ok(info),
-                    other => Err(format!("no session info: {other:?}")),
-                }
-            }
+            HostSession::Local { observer, .. } => observer.session_info().map_err(err),
             HostSession::Remote { session, .. } => session.current_info().map_err(err),
         }
     }
@@ -149,39 +147,44 @@ impl HostSession {
             HostSession::Remote { session, .. } => session.read_cpu().map_err(err),
         }
     }
-    fn memory_read(&self, address: u64, length: usize) -> Result<MemoryView, String> {
+    fn memory_read(&self, space: &str, address: u64, length: usize) -> Result<MemoryView, String> {
         match self {
             HostSession::Local { owner, .. } => {
-                owner.read_memory("ram", address, length).map_err(err)
+                owner.read_memory(space, address, length).map_err(err)
             }
             HostSession::Remote { session, .. } => {
-                session.read_memory("ram", address, length).map_err(err)
+                session.read_memory(space, address, length).map_err(err)
             }
         }
     }
-    fn memory_write(&self, address: u64, bytes: Vec<u8>) -> Result<(), String> {
+    fn memory_write(&self, space: &str, address: u64, bytes: Vec<u8>) -> Result<(), String> {
         match self {
             HostSession::Local { owner, .. } => {
-                owner.write_memory("ram", address, bytes).map_err(err)
+                owner.write_memory(space, address, bytes).map_err(err)
             }
             HostSession::Remote { session, .. } => {
-                session.write_memory("ram", address, bytes).map_err(err)
+                session.write_memory(space, address, bytes).map_err(err)
             }
         }
     }
-    fn disassemble(&self, address: u64, count: usize) -> Result<DisassemblyView, String> {
+    fn disassemble(
+        &self,
+        space: &str,
+        address: u64,
+        count: usize,
+    ) -> Result<DisassemblyView, String> {
         match self {
             HostSession::Local { owner, .. } => {
-                owner.disassemble("ram", address, count).map_err(err)
+                owner.disassemble(space, address, count).map_err(err)
             }
             HostSession::Remote { session, .. } => {
-                session.disassemble("ram", address, count).map_err(err)
+                session.disassemble(space, address, count).map_err(err)
             }
         }
     }
-    fn set_breakpoint(&self, address: u64) -> Result<u64, String> {
+    fn set_breakpoint(&self, space: &str, address: u64) -> Result<u64, String> {
         let spec = BreakpointSpec {
-            space: "ram".into(),
+            space: space.into(),
             address,
             source: None,
             enabled: true,
@@ -197,6 +200,12 @@ impl HostSession {
             HostSession::Remote { session, .. } => session.remove_breakpoint(id).map_err(err),
         }
     }
+    fn breakpoints(&self) -> Result<Vec<BreakpointView>, String> {
+        match self {
+            HostSession::Local { owner, .. } => owner.breakpoints().map_err(err),
+            HostSession::Remote { session, .. } => session.breakpoints().map_err(err),
+        }
+    }
     fn snapshot(&self) -> Result<SnapshotPayload, String> {
         match self {
             HostSession::Local { owner, .. } => owner.snapshot().map_err(err),
@@ -210,10 +219,10 @@ impl HostSession {
             HostSession::Remote { session, .. } => session.restore_snapshot(payload).map_err(err),
         }
     }
-    fn input_key(&self, key: &str, value: bool) -> Result<(), String> {
+    fn input_key(&self, device_id: &str, control_id: &str, value: bool) -> Result<(), String> {
         let event = InputEvent {
-            device_id: "keypad".into(),
-            control_id: format!("key-{key}"),
+            device_id: device_id.into(),
+            control_id: control_id.into(),
             value,
         };
         match self {
@@ -356,21 +365,43 @@ fn platforms(state: tauri::State<AppState>) -> Value {
 fn open_project(_state: tauri::State<AppState>, path: String) -> Result<Value, String> {
     let project = Project::open(&path).map_err(err)?;
     let mut files = Vec::new();
+    let mut skipped = Vec::new();
     for relative in project.list_files().map_err(err)? {
-        let Ok(bytes) = project.read_file(&relative) else {
-            continue;
-        };
-        if bytes.len() > 512 * 1024 {
-            continue;
-        }
-        if let Ok(content) = String::from_utf8(bytes) {
-            files.push(json!({"path": relative, "content": content}));
+        match project.read_file(&relative) {
+            Ok(bytes) if bytes.len() > 512 * 1024 => skipped.push(json!({
+                "path": relative,
+                "reason": "larger than 512 KB, so it was not opened in the editor",
+            })),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(content) => files.push(json!({"path": relative, "content": content})),
+                Err(_) => skipped.push(json!({
+                    "path": relative,
+                    "reason": "not a text file",
+                })),
+            },
+            Err(e) => skipped.push(json!({
+                "path": relative,
+                "reason": e.to_string(),
+            })),
         }
     }
+    let artifacts = project
+        .list_artifacts()
+        .map_err(err)?
+        .into_iter()
+        .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
+        .collect::<Vec<_>>();
     Ok(json!({
-        "root": project.root().display().to_string(),
+        "root": project
+            .root()
+            .canonicalize()
+            .unwrap_or_else(|_| project.root().to_path_buf())
+            .display()
+            .to_string(),
         "manifest": project.manifest(),
         "files": files,
+        "artifacts": artifacts,
+        "skipped": skipped,
     }))
 }
 
@@ -380,17 +411,63 @@ fn save_file(path: String, file: String, content: String) -> Result<(), String> 
     project.write_file(&file, content.as_bytes()).map_err(err)
 }
 
+fn source_map_json(output: &BuildOutput) -> Vec<Value> {
+    output
+        .artifact
+        .debug_symbols
+        .as_ref()
+        .map(|symbols| {
+            symbols
+                .source_map
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "address": entry.address,
+                        "length": entry.length,
+                        "file": entry.span.file,
+                        "start_line": entry.span.start_line,
+                        "start_column": entry.span.start_column,
+                        "end_line": entry.span.end_line,
+                        "end_column": entry.span.end_column,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_failure_message(output: &BuildOutput) -> String {
+    let mut lines = vec!["The build failed, so the program was not started.".to_string()];
+    for diagnostic in &output.diagnostics {
+        let location = diagnostic
+            .span
+            .as_ref()
+            .map(|span| format!("{}:{}:{}", span.file, span.start_line, span.start_column))
+            .unwrap_or_else(|| "project".into());
+        lines.push(format!("{location}: {}", diagnostic.message));
+    }
+    if !output.stderr.trim().is_empty() {
+        lines.push(output.stderr.trim().to_string());
+    }
+    lines.join("\n")
+}
+
 #[tauri::command]
 fn build_project(state: tauri::State<AppState>, path: String) -> Result<Value, String> {
     let output = build_output(&state, &path)?;
+    let ok = !output
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == DiagnosticSeverity::Error);
     Ok(json!({
-        "ok": !output.diagnostics.iter().any(|d| d.severity == DiagnosticSeverity::Error),
+        "ok": ok,
         "artifact": output.artifact.name,
         "bytes": output.artifact.bytes.len(),
         "origin": output.artifact.origin,
         "diagnostics": output.diagnostics,
         "stdout": output.stdout,
         "stderr": output.stderr,
+        "source_map": source_map_json(&output),
     }))
 }
 
@@ -415,7 +492,7 @@ fn create_session(
                 .iter()
                 .any(|d| d.severity == DiagnosticSeverity::Error)
             {
-                return Err("build failed".into());
+                return Err(build_failure_message(&output));
             }
             let p = &project.manifest().project;
             let request = CreateSessionRequest {
@@ -448,7 +525,13 @@ fn create_session(
                     events,
                 },
             );
-            Ok(json!({"session_id": session_id, "info": info}))
+            Ok(json!({
+                "session_id": session_id,
+                "info": info,
+                "artifact": output.artifact.name,
+                "bytes": output.artifact.bytes.len(),
+                "source_map": source_map_json(&output),
+            }))
         }
         BackendState::Remote(client) => {
             let session = client.create_session(&path, settings).map_err(err)?;
@@ -457,12 +540,21 @@ fn create_session(
             let events = session
                 .subscribe(EventFilter::default(), 4096)
                 .map_err(err)?;
+            let artifact = Project::open(&path)
+                .ok()
+                .map(|project| project.manifest().build.output.clone());
             state
                 .sessions
                 .lock()
                 .unwrap()
                 .insert(session_id.clone(), HostSession::Remote { session, events });
-            Ok(json!({"session_id": session_id, "info": info}))
+            Ok(json!({
+                "session_id": session_id,
+                "info": info,
+                "artifact": artifact,
+                "bytes": 0,
+                "source_map": [],
+            }))
         }
     }
 }
@@ -576,11 +668,13 @@ fn session_registers(state: tauri::State<AppState>, session_id: String) -> Resul
 fn session_memory_read(
     state: tauri::State<AppState>,
     session_id: String,
+    space: Option<String>,
     address: u64,
     length: usize,
 ) -> Result<Value, String> {
+    let space = space.unwrap_or_else(|| "ram".into());
     with_session(&state, &session_id, |s| {
-        serde_json::to_value(s.memory_read(address, length)?).map_err(err)
+        serde_json::to_value(s.memory_read(&space, address, length)?).map_err(err)
     })
 }
 
@@ -588,9 +682,11 @@ fn session_memory_read(
 fn session_memory_write(
     state: tauri::State<AppState>,
     session_id: String,
+    space: Option<String>,
     address: u64,
     hex: String,
 ) -> Result<(), String> {
+    let space = space.unwrap_or_else(|| "ram".into());
     with_session(&state, &session_id, |s| {
         let clean = hex.trim().trim_start_matches("0x");
         let mut bytes = Vec::new();
@@ -598,7 +694,7 @@ fn session_memory_write(
             let text = std::str::from_utf8(chunk).map_err(err)?;
             bytes.push(u8::from_str_radix(text, 16).map_err(err)?);
         }
-        s.memory_write(address, bytes)
+        s.memory_write(&space, address, bytes)
     })
 }
 
@@ -606,11 +702,13 @@ fn session_memory_write(
 fn session_disassemble(
     state: tauri::State<AppState>,
     session_id: String,
+    space: Option<String>,
     address: u64,
     count: usize,
 ) -> Result<Value, String> {
+    let space = space.unwrap_or_else(|| "ram".into());
     with_session(&state, &session_id, |s| {
-        serde_json::to_value(s.disassemble(address, count)?).map_err(err)
+        serde_json::to_value(s.disassemble(&space, address, count)?).map_err(err)
     })
 }
 
@@ -618,9 +716,11 @@ fn session_disassemble(
 fn session_set_breakpoint(
     state: tauri::State<AppState>,
     session_id: String,
+    space: Option<String>,
     address: u64,
 ) -> Result<u64, String> {
-    with_session(&state, &session_id, |s| s.set_breakpoint(address))
+    let space = space.unwrap_or_else(|| "ram".into());
+    with_session(&state, &session_id, |s| s.set_breakpoint(&space, address))
 }
 
 #[tauri::command]
@@ -652,10 +752,27 @@ fn session_restore(
 fn session_input_key(
     state: tauri::State<AppState>,
     session_id: String,
-    key: String,
+    device_id: String,
+    control_id: String,
     value: bool,
 ) -> Result<(), String> {
-    with_session(&state, &session_id, |s| s.input_key(&key, value))
+    with_session(&state, &session_id, |s| {
+        s.input_key(&device_id, &control_id, value)
+    })
+}
+
+#[tauri::command]
+fn session_info(state: tauri::State<AppState>, session_id: String) -> Result<Value, String> {
+    with_session(&state, &session_id, |s| {
+        serde_json::to_value(s.info()?).map_err(err)
+    })
+}
+
+#[tauri::command]
+fn session_breakpoints(state: tauri::State<AppState>, session_id: String) -> Result<Value, String> {
+    with_session(&state, &session_id, |s| {
+        serde_json::to_value(s.breakpoints()?).map_err(err)
+    })
 }
 
 #[tauri::command]
@@ -693,6 +810,339 @@ fn session_frame(
     })
 }
 
+fn platform_descriptors(state: &AppState) -> Result<Vec<PlatformDescriptor>, String> {
+    match &state.backend {
+        BackendState::Local(engine) => Ok(engine.platform_descriptors()),
+        BackendState::Remote(client) => {
+            let (platforms, _, _, _) = client.platforms().map_err(err)?;
+            Ok(platforms)
+        }
+    }
+}
+
+fn toolchain_descriptors(state: &AppState) -> Result<Vec<ToolchainDescriptor>, String> {
+    match &state.backend {
+        BackendState::Local(engine) => Ok(engine.toolchain_descriptors()),
+        BackendState::Remote(client) => {
+            let (_, _, _, toolchains) = client.platforms().map_err(err)?;
+            Ok(toolchains)
+        }
+    }
+}
+
+fn toolchain_supports(
+    state: &AppState,
+    platform: &str,
+    architecture: &str,
+    toolchain: &str,
+) -> Result<(), String> {
+    let toolchains = toolchain_descriptors(state)?;
+    let Some(found) = toolchains.iter().find(|item| item.id.as_str() == toolchain) else {
+        return Err(format!("The toolchain {toolchain} is not available."));
+    };
+    if !found.platforms.iter().any(|id| id.as_str() == platform)
+        || !found
+            .architectures
+            .iter()
+            .any(|id| id.as_str() == architecture)
+    {
+        return Err(format!(
+            "{toolchain} cannot build {platform} programs for the {architecture} architecture. Choose a matching architecture and toolchain."
+        ));
+    }
+    Ok(())
+}
+
+fn combo_allowed(
+    platforms: &[PlatformDescriptor],
+    platform: &str,
+    machine: &str,
+    architecture: &str,
+    backend: &str,
+    toolchain: &str,
+) -> bool {
+    platforms.iter().any(|item| {
+        item.id.as_str() == platform
+            && item.machine_configs.iter().any(|config| {
+                config.id.as_str() == machine
+                    && config
+                        .architectures
+                        .iter()
+                        .any(|id| id.as_str() == architecture)
+                    && config.backends.iter().any(|id| id.as_str() == backend)
+                    && config.toolchains.iter().any(|id| id.as_str() == toolchain)
+            })
+    })
+}
+
+fn validate_project_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    if name.len() > 64 {
+        return Err("Use a project name of 64 characters or fewer.".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
+    {
+        return Err(
+            "Use letters, numbers, spaces, dashes or underscores in the project name.".into(),
+        );
+    }
+    Ok(name.to_string())
+}
+
+fn folder_slug(name: &str) -> String {
+    let slug = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    if slug.is_empty() {
+        "project".into()
+    } else {
+        slug
+    }
+}
+
+fn example_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    roots.push(manifest.join("../../.."));
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+            if let Some(grand) = parent.parent() {
+                roots.push(grand.to_path_buf());
+            }
+        }
+    }
+    roots
+}
+
+fn collect_examples(dir: &Path, depth: usize, out: &mut Vec<Value>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_examples(&path, depth + 1, out);
+            continue;
+        }
+        if path.file_name().and_then(|name| name.to_str()) != Some("retroide.toml") {
+            continue;
+        }
+        let Some(root) = path.parent() else {
+            continue;
+        };
+        let Ok(project) = Project::open(root) else {
+            continue;
+        };
+        let manifest = project.manifest();
+        out.push(json!({
+            "name": manifest.project.name,
+            "platform": manifest.project.platform,
+            "architecture": manifest.project.architecture,
+            "path": root.canonicalize().unwrap_or_else(|_| root.to_path_buf()).display().to_string(),
+        }));
+    }
+}
+
+#[tauri::command]
+fn list_examples() -> Result<Value, String> {
+    let mut examples = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for root in example_roots() {
+        let examples_dir = root.join("examples");
+        if !examples_dir.is_dir() {
+            continue;
+        }
+        let mut found = Vec::new();
+        collect_examples(&examples_dir, 0, &mut found);
+        for example in found {
+            let path = example
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            if path.is_empty() || !seen.insert(path) {
+                continue;
+            }
+            examples.push(example);
+        }
+        if !examples.is_empty() {
+            break;
+        }
+    }
+    examples.sort_by(|a, b| {
+        let left = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let right = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        left.cmp(right)
+    });
+    Ok(json!({ "examples": examples }))
+}
+
+#[tauri::command]
+fn default_projects_dir() -> Result<String, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let dir = PathBuf::from(home).join("OpenRetroIDE");
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "Could not create the projects folder {}: {e}",
+            dir.display()
+        )
+    })?;
+    Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+fn pick_directory(title: String) -> Result<Option<String>, String> {
+    let output = std::process::Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title", &title])
+        .output()
+        .map_err(|e| {
+            format!("Could not open the folder picker ({e}). Type the folder path instead.")
+        })?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if message.is_empty() {
+            "The folder picker closed without a selection.".into()
+        } else {
+            message
+        });
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(path))
+    }
+}
+
+#[tauri::command]
+fn project_templates(platform: String, toolchain: String) -> Result<Value, String> {
+    Ok(json!({ "templates": templates::templates_for(&platform, &toolchain) }))
+}
+
+#[tauri::command]
+fn create_project(
+    state: tauri::State<AppState>,
+    parent: String,
+    name: String,
+    platform: String,
+    machine: String,
+    architecture: String,
+    backend: String,
+    toolchain: String,
+    template: String,
+) -> Result<Value, String> {
+    let name = validate_project_name(&name)?;
+    let platforms = platform_descriptors(&state)?;
+    if !combo_allowed(
+        &platforms,
+        &platform,
+        &machine,
+        &architecture,
+        &backend,
+        &toolchain,
+    ) {
+        return Err(
+            "That combination of platform, machine, architecture and toolchain is not available."
+                .into(),
+        );
+    }
+    toolchain_supports(&state, &platform, &architecture, &toolchain)?;
+    let parent_path = PathBuf::from(parent.trim());
+    if parent.trim().is_empty() {
+        return Err("Choose a folder for the new project.".into());
+    }
+    std::fs::create_dir_all(&parent_path)
+        .map_err(|e| format!("Could not use {}: {e}", parent_path.display()))?;
+    let folder = folder_slug(&name);
+    let root = parent_path.join(&folder);
+    if root.exists() {
+        let empty = std::fs::read_dir(&root)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "A folder named {folder} already exists in that location. Choose a different name or location."
+            ));
+        }
+    }
+    let starter = templates::starter(&platform, &toolchain, &template, &name)?;
+    let manifest = templates::manifest_for(
+        &name,
+        &folder,
+        &platform,
+        &machine,
+        &architecture,
+        &backend,
+        &toolchain,
+        &starter,
+    );
+    templates::write_starter_project(&root, &manifest, &starter.source)?;
+    Ok(json!({ "path": root.display().to_string() }))
+}
+
+#[tauri::command]
+fn create_project_file(
+    path: String,
+    file: String,
+    content: String,
+    include_in_build: bool,
+) -> Result<(), String> {
+    let mut project = Project::open(&path).map_err(err)?;
+    project
+        .create_file(&file, content.as_bytes(), include_in_build)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn delete_project_file(path: String, file: String) -> Result<(), String> {
+    let mut project = Project::open(&path).map_err(err)?;
+    project.delete_file(&file).map_err(err)
+}
+
+#[tauri::command]
+fn rename_project_file(path: String, from: String, to: String) -> Result<(), String> {
+    let mut project = Project::open(&path).map_err(err)?;
+    project.rename_file(&from, &to).map_err(err)
+}
+
+#[tauri::command]
+fn list_artifacts(path: String) -> Result<Value, String> {
+    let project = Project::open(&path).map_err(err)?;
+    let artifacts = project
+        .list_artifacts()
+        .map_err(err)?
+        .into_iter()
+        .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
+        .collect::<Vec<_>>();
+    Ok(json!({ "artifacts": artifacts }))
+}
+
+#[tauri::command]
+fn load_settings() -> Result<Value, String> {
+    let settings = load_user_settings().map_err(err)?;
+    serde_json::to_value(settings).map_err(err)
+}
+
+#[tauri::command]
+fn save_settings(settings: UserSettings) -> Result<(), String> {
+    save_user_settings(&settings).map_err(err)
+}
+
 fn main() {
     let state = AppState::new().expect("initialize engine");
     tauri::Builder::default()
@@ -723,6 +1173,19 @@ fn main() {
             session_terminate,
             session_events,
             session_frame,
+            session_info,
+            session_breakpoints,
+            list_examples,
+            default_projects_dir,
+            pick_directory,
+            project_templates,
+            create_project,
+            create_project_file,
+            delete_project_file,
+            rename_project_file,
+            list_artifacts,
+            load_settings,
+            save_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenRetroIDE");

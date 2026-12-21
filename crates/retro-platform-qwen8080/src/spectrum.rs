@@ -2,7 +2,7 @@ use super::{
     spectrum_catalog, spectrum_memory_space, BACKEND_ID, SPECTRUM_PLATFORM_ID, Z80_ARCHITECTURE_ID,
 };
 use i8080_cli::spectrum::{render_frame, SpectrumMachine, FRAME_H, FRAME_W, SP48_ROM};
-use i8080_core::Bus;
+use i8080_core::{Bus, SP_FRAME_TSTATES};
 use retro_api::*;
 use retro_platform::*;
 use std::sync::Arc;
@@ -65,6 +65,7 @@ pub struct SpectrumSession {
     cycles: u64,
     frame_count: u64,
     last_frame: Vec<u8>,
+    last_rendered_frame: u64,
     frame_revision: u64,
 }
 
@@ -105,6 +106,7 @@ impl SpectrumSession {
             cycles: 0,
             frame_count: 0,
             last_frame,
+            last_rendered_frame: 0,
             frame_revision: 0,
         })
     }
@@ -134,6 +136,9 @@ impl SpectrumSession {
     fn sync_counters(&mut self) {
         self.instructions = self.machine.cpu.instructions();
         self.cycles = self.machine.cpu.cycles();
+        // Instruction steps never called `frame`, so the session frame count
+        // stayed at 0 and the background clock never hit its frame budget.
+        self.frame_count = self.cycles / SP_FRAME_TSTATES;
     }
 
     fn make_frame(&self, pixels: Vec<u8>, revision: u64) -> FrameBuffer {
@@ -157,16 +162,35 @@ impl ExecutionControl for SpectrumSession {
         }
         let before_i = self.instructions;
         let before_c = self.cycles;
+        let before_f = self.frame_count;
         self.machine.cpu.step(&mut self.machine.bus);
         self.machine.bus.note_cycles(self.machine.cpu.cycles());
         self.sync_counters();
         let di = self.instructions.saturating_sub(before_i);
         let dc = self.cycles.saturating_sub(before_c);
-        Ok(self.current_delta(di, dc, 0))
+        let df = self.frame_count.saturating_sub(before_f);
+        Ok(self.current_delta(di, dc, df))
     }
 
     fn step_cycles(&mut self, cycles: u64) -> Result<ExecutionDelta, SessionError> {
         let start = self.position();
+        // HALT waits for the frame interrupt. Burning the requested T-states
+        // through the same path as `frame` lets that interrupt land; returning
+        // a zero delta left the CPU halted forever.
+        if self.is_halted() && cycles > 0 {
+            self.machine.run_budget(cycles);
+            self.sync_counters();
+            let advanced = self.cycles.saturating_sub(start.virtual_cycles);
+            let frames = self.frame_count.saturating_sub(start.frames);
+            let now = self.position();
+            return Ok(ExecutionDelta {
+                position: now,
+                instructions: self.instructions.saturating_sub(start.instructions),
+                cycles: advanced,
+                frames,
+                halted: self.is_halted(),
+            });
+        }
         let mut guard = 0u64;
         while self
             .position()
@@ -191,7 +215,7 @@ impl ExecutionControl for SpectrumSession {
             position: now.clone(),
             instructions: now.instructions - start.instructions,
             cycles: now.virtual_cycles - start.virtual_cycles,
-            frames: 0,
+            frames: now.frames.saturating_sub(start.frames),
             halted: self.is_halted(),
         })
     }
@@ -200,14 +224,12 @@ impl ExecutionControl for SpectrumSession {
         let start = self.position();
         let mut done = 0u64;
         for _ in 0..frames {
-            if self.is_halted() {
-                break;
-            }
+            // A halted Z80 still has to reach the frame interrupt. `frame`
+            // services that interrupt; skipping it froze the machine on HALT.
             self.machine.frame();
             done += 1;
         }
         self.sync_counters();
-        self.frame_count += done;
         let now = self.position();
         Ok(ExecutionDelta {
             position: now.clone(),
@@ -274,6 +296,7 @@ impl ExecutionControl for SpectrumSession {
         self.cycles = 0;
         self.frame_count = 0;
         self.last_frame = last_frame;
+        self.last_rendered_frame = 0;
         self.frame_revision = 0;
         Ok(())
     }
@@ -464,7 +487,13 @@ impl DisplayControl for SpectrumSession {
     }
 
     fn take_framebuffer_update(&mut self) -> Option<FrameBuffer> {
+        // Observation asks after every instruction. Rendering the 352×288
+        // picture that often pinned the session thread and froze Run.
+        if self.frame_count == self.last_rendered_frame {
+            return None;
+        }
         let pixels = render_frame(&self.machine.bus, self.frame_count);
+        self.last_rendered_frame = self.frame_count;
         if pixels == self.last_frame {
             return None;
         }

@@ -2393,6 +2393,7 @@ dependencies = [
  "retro-backends",
  "retro-daemon",
  "retro-engine",
+ "retro-platform",
  "retro-project",
  "serde",
  "serde_json",

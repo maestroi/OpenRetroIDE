@@ -89,6 +89,12 @@ fn default_settings() -> SessionSettings {
     SessionSettings::default()
 }
 
+fn task_count() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
 fn wait_until(mut f: impl FnMut() -> bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -98,6 +104,33 @@ fn wait_until(mut f: impl FnMut() -> bool, timeout: Duration) -> bool {
         thread::sleep(Duration::from_millis(10));
     }
     false
+}
+
+#[test]
+fn dropped_subscription_releases_its_handler_thread() {
+    let daemon = DaemonHarness::start("sub-drop");
+    let project = copy_example("chip8", "graphics", "chip8");
+    let client = daemon.client();
+    let session = client
+        .create_session(project.to_str().unwrap(), default_settings())
+        .unwrap();
+    thread::sleep(Duration::from_millis(30));
+    let before = task_count();
+    let events = session
+        .subscribe(retro_session::EventFilter::default(), 8)
+        .unwrap();
+    let _ = events.recv_timeout(Duration::from_millis(200));
+    drop(events);
+    let released = wait_until(|| task_count() <= before, Duration::from_secs(2));
+    assert!(
+        released,
+        "subscription handler leaked: before={before} now={}",
+        task_count()
+    );
+    drop(session);
+    drop(client);
+    daemon.stop();
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
 }
 
 #[test]

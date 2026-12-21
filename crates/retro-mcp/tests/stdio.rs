@@ -127,6 +127,27 @@ impl Drop for Mcp {
 }
 
 #[test]
+fn mcp_rejects_memory_bytes_outside_u8() {
+    let mut mcp = Mcp::start();
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+    );
+    mcp.notify("notifications/initialized", json!({}));
+    let err = mcp
+        .tool(
+            "debugger.memory.write",
+            json!({"session_id": "missing", "address": 0, "bytes": [256]}),
+        )
+        .unwrap_err();
+    assert!(
+        err.contains("outside 0..=255"),
+        "truncated byte was accepted: {err}"
+    );
+    mcp.close();
+}
+
+#[test]
 fn mcp_lists_tools_and_platforms() {
     let mut mcp = Mcp::start();
     let init = mcp.request(

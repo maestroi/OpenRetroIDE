@@ -6,7 +6,7 @@ use retro_engine::{
     SubscriptionWaitError,
 };
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -187,20 +187,27 @@ fn write_response(stream: &mut UnixStream, response: &DaemonResponse) -> std::io
 }
 
 fn current_info(observer: &SessionObserver) -> Result<SessionInfo, SessionError> {
-    let sub = observer.subscribe(EventFilter::default(), 4)?;
-    match sub.recv_timeout(Duration::from_secs(2)) {
-        Ok(SubscriptionMessage::Resync { info, .. }) => Ok(info),
-        Ok(_) => Err(SessionError::InvalidRequest {
-            message: "session did not return initial state".into(),
-        }),
-        Err(SubscriptionWaitError::Timeout) => Err(SessionError::TemporarilyUnavailable {
-            capability: CapabilityKind::Metrics,
-            reason: "session did not respond to info request".into(),
-        }),
-        Err(SubscriptionWaitError::Closed) => Err(SessionError::SessionTerminated {
-            session_id: SessionId::new("unknown"),
-        }),
+    observer.session_info()
+}
+
+/// A subscription connection is write-only after the request line. The client
+/// closing its socket is an EOF on the next read; `set_write_timeout` does not
+/// observe that, so an idle session used to keep the handler thread forever.
+fn peer_closed(stream: &mut UnixStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
     }
+    let mut buf = [0u8; 1];
+    // `read` is used because `UnixStream::peek` is still unstable. The
+    // subscription socket is write-only after the request line, so a
+    // non-zero read means the peer is still connected.
+    let closed = match stream.read(&mut buf) {
+        Ok(0) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(_) => true,
+        Ok(_) => false,
+    };
+    stream.set_nonblocking(false).is_err() || closed
 }
 
 fn command_requires_owner(command: &SessionCommand) -> bool {
@@ -396,11 +403,7 @@ fn handle_request_inner(
                 }
                 DaemonAdminAction::Terminate => {
                     admin.terminate()?;
-                    let mut guard = state.sessions.lock().unwrap();
-                    if let Some(s) = guard.get_mut(&session_id.0) {
-                        s.remote_owner_token = None;
-                        s.remote_owner_client = None;
-                    }
+                    state.sessions.lock().unwrap().remove(&session_id.0);
                     None
                 }
                 DaemonAdminAction::RecoverOwner => {
@@ -552,12 +555,7 @@ fn handle_subscription(
                 break;
             }
             Err(SubscriptionWaitError::Timeout) => {
-                // A write failure means the client disappeared; otherwise
-                // keep waiting for the next session event.
-                if stream
-                    .set_write_timeout(Some(Duration::from_millis(1)))
-                    .is_err()
-                {
+                if peer_closed(&mut stream) {
                     break;
                 }
             }

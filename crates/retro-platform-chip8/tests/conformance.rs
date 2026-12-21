@@ -441,6 +441,31 @@ fn fx29_survives_reset_and_matches_batched_execution() {
 }
 
 #[test]
+fn v_register_write_rejects_values_above_8_bits() {
+    let mut session = font_session();
+    let err = session
+        .cpu()
+        .unwrap()
+        .write_register("v0", 256)
+        .unwrap_err();
+    assert!(
+        matches!(err, SessionError::InvalidRequest { .. }),
+        "{err:?}"
+    );
+    let value = session
+        .cpu()
+        .unwrap()
+        .cpu_state()
+        .unwrap()
+        .registers
+        .iter()
+        .find(|r| r.id == "v0")
+        .unwrap()
+        .value;
+    assert_eq!(value, 0);
+}
+
+#[test]
 fn architecture_disassembles_standard_instructions() {
     let arch = Chip8Architecture;
     let instructions = arch

@@ -21,8 +21,8 @@ cargo check -q -p retro-daemon --no-default-features --features chip8
 cargo check -q -p retro-daemon --no-default-features --features qwen8080
 
 if command -v npm >/dev/null 2>&1; then
-  echo "verify: desktop UI production build"
-  (cd apps/desktop/ui && npm run build)
+  echo "verify: desktop UI tests and production build"
+  (cd apps/desktop/ui && npm test && npm run build)
 fi
 
 if [ -f apps/desktop/src-tauri/Cargo.toml ]; then

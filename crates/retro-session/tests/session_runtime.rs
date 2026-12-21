@@ -12,6 +12,10 @@ struct FakeConfig {
     temporarily_unavailable_terminal: bool,
     step_writes_memory: bool,
     frames_every: u64,
+    start_halted: bool,
+    /// When halted, `step_cycles` still executes instructions. Models a
+    /// backend whose halt wait runs real opcodes (ZX Spectrum frame budget).
+    halted_cycles_execute: bool,
 }
 
 impl Default for FakeConfig {
@@ -21,6 +25,8 @@ impl Default for FakeConfig {
             temporarily_unavailable_terminal: false,
             step_writes_memory: false,
             frames_every: 0,
+            start_halted: false,
+            halted_cycles_execute: false,
         }
     }
 }
@@ -64,7 +70,7 @@ impl PlatformAdapter for FakeAdapter {
             mem: vec![0u8; 256],
             pc: 0,
             a: 0,
-            halted: false,
+            halted: self.config.start_halted,
             instructions: 0,
             cycles: 0,
             frames: 0,
@@ -184,10 +190,15 @@ impl ExecutionControl for FakeSession {
     fn step_cycles(&mut self, cycles: u64) -> Result<ExecutionDelta, SessionError> {
         let start = self.position();
         for _ in 0..cycles {
-            if self.halted {
+            if self.halted && !self.config.halted_cycles_execute {
                 break;
             }
+            let resume_halt = self.halted && self.config.halted_cycles_execute;
+            self.halted = false;
             self.do_step();
+            if resume_halt {
+                self.halted = true;
+            }
         }
         Ok(ExecutionDelta {
             position: self.position(),
@@ -1052,6 +1063,8 @@ fn unsupported_and_temporarily_unavailable_are_distinct() {
         temporarily_unavailable_terminal: true,
         step_writes_memory: false,
         frames_every: 0,
+        start_halted: false,
+        halted_cycles_execute: false,
     });
     let created = create(&manager, settings());
     assert!(matches!(
@@ -1157,6 +1170,327 @@ fn disassembly_uses_architecture_adapter() {
     assert_eq!(view.architecture.as_str(), "fake");
     assert_eq!(view.instructions.len(), 3);
     assert_eq!(view.instructions[0].address, 0);
+    manager.shutdown();
+}
+
+#[test]
+fn multi_step_reports_the_whole_step_and_stops_on_a_breakpoint() {
+    let manager = manager(FakeConfig::default());
+    let created = create(&manager, settings());
+    let delta = created.owner.step_instruction(4).unwrap();
+    assert_eq!(delta.instructions, 4);
+    assert_eq!(delta.cycles, 4);
+    assert_eq!(delta.position.instructions, 4);
+    created
+        .owner
+        .set_breakpoint(BreakpointSpec {
+            space: "ram".into(),
+            address: 6,
+            source: None,
+            enabled: true,
+        })
+        .unwrap();
+    let delta = created.owner.step_instruction(10).unwrap();
+    assert_eq!(
+        delta.instructions, 2,
+        "step must not execute the breakpoint"
+    );
+    assert_eq!(created.owner.read_cpu().unwrap().pc, 6);
+    let cycles = created.owner.step_cycles(5).unwrap();
+    // PC is already on the breakpoint, so the first instruction executes and
+    // the following breakpoint (none) is not the issue: five more cycles run.
+    assert_eq!(cycles.cycles, 5);
+    assert_eq!(cycles.instructions, 5);
+    manager.shutdown();
+}
+
+#[test]
+fn frame_step_stops_before_a_breakpoint() {
+    let manager = manager(FakeConfig {
+        frames_every: 1,
+        ..FakeConfig::default()
+    });
+    let created = create(&manager, settings());
+    created
+        .owner
+        .set_breakpoint(BreakpointSpec {
+            space: "ram".into(),
+            address: 3,
+            source: None,
+            enabled: true,
+        })
+        .unwrap();
+    let delta = created.owner.step_frames(10).unwrap();
+    assert_eq!(created.owner.read_cpu().unwrap().pc, 3);
+    assert_eq!(delta.frames, 3);
+    assert!(delta.instructions <= 3);
+    manager.shutdown();
+}
+
+#[test]
+fn watchpoint_stop_is_reported_once() {
+    let manager = manager(FakeConfig {
+        step_writes_memory: true,
+        ..FakeConfig::default()
+    });
+    let created = create(&manager, settings());
+    let sub = created
+        .observer
+        .subscribe(EventFilter::default(), 64)
+        .unwrap();
+    created
+        .owner
+        .set_watchpoint(WatchpointSpec {
+            space: "ram".into(),
+            address: 16,
+            length: 1,
+            on_write: true,
+            enabled: true,
+        })
+        .unwrap();
+    let result = created
+        .owner
+        .run_for_cycles(
+            20,
+            ExecutionBudget {
+                max_instructions: Some(20),
+                max_cycles: Some(20),
+                max_frames: Some(20),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.reason, StopReason::Watchpoint);
+    let stops = drain(&sub)
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m,
+                SubscriptionMessage::Event(SessionEvent {
+                    payload: SessionEventPayload::Stopped {
+                        reason: StopReason::Watchpoint,
+                        ..
+                    },
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(stops, 1);
+    manager.shutdown();
+}
+
+#[test]
+fn unreadable_watchpoint_is_not_a_permanent_hit() {
+    let manager = manager(FakeConfig::default());
+    let created = create(&manager, settings());
+    created
+        .owner
+        .set_watchpoint(WatchpointSpec {
+            space: "no-such-space".into(),
+            address: 0,
+            length: 1,
+            on_write: true,
+            enabled: true,
+        })
+        .unwrap();
+    let result = created
+        .owner
+        .run_for_cycles(
+            4,
+            ExecutionBudget {
+                max_instructions: Some(10),
+                max_cycles: Some(10),
+                max_frames: Some(10),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.reason, StopReason::Paused);
+    assert_eq!(result.pc, 4);
+    manager.shutdown();
+}
+
+#[test]
+fn failed_run_condition_is_returned_as_an_error() {
+    let manager = manager(FakeConfig::default());
+    let created = create(&manager, settings());
+    let err = created.owner.run_until_condition(
+        RunCondition::MemoryEquals {
+            space: "no-such-space".into(),
+            address: 0,
+            bytes: vec![1],
+        },
+        ExecutionBudget {
+            max_instructions: Some(10),
+            max_cycles: Some(10),
+            max_frames: Some(10),
+        },
+    );
+    assert!(
+        matches!(err, Err(SessionError::UnmappedMemory { .. })),
+        "{err:?}"
+    );
+    assert_eq!(created.owner.metrics().unwrap().instructions, 0);
+    created.owner.step_instruction(1).unwrap();
+    manager.shutdown();
+}
+
+#[test]
+fn halted_background_execution_stays_responsive() {
+    let manager = manager(FakeConfig {
+        start_halted: true,
+        ..FakeConfig::default()
+    });
+    let mut s = settings();
+    s.clock_mode = ClockMode::Unrestricted;
+    let created = create(&manager, s);
+    let sub = created
+        .observer
+        .subscribe(EventFilter::default(), 32)
+        .unwrap();
+    created.owner.start().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut saw_halt = false;
+    while Instant::now() < deadline {
+        if let Ok(SubscriptionMessage::Event(ev)) = sub.recv_timeout(Duration::from_millis(50)) {
+            if matches!(
+                ev.payload,
+                SessionEventPayload::Stopped {
+                    reason: StopReason::Halted,
+                    ..
+                }
+            ) {
+                saw_halt = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_halt, "a halted background session never became idle");
+    assert_eq!(created.owner.read_cpu().unwrap().pc, 0);
+    manager.shutdown();
+}
+
+#[test]
+fn observer_session_info_reports_live_state() {
+    let manager = manager(FakeConfig::default());
+    let created = create(&manager, settings());
+    let info = created.observer.session_info().unwrap();
+    assert_eq!(info.session_id, created.session_id);
+    assert_eq!(info.state, SessionState::Created);
+    created.owner.step_instruction(2).unwrap();
+    let info = created.observer.session_info().unwrap();
+    assert_eq!(info.session_id, created.session_id);
+    assert_eq!(info.revision, 0);
+    manager.shutdown();
+}
+
+#[test]
+fn halted_execution_stops_before_a_breakpoint() {
+    let manager = manager(FakeConfig {
+        start_halted: true,
+        halted_cycles_execute: true,
+        ..FakeConfig::default()
+    });
+    let created = create(&manager, settings());
+    created
+        .owner
+        .set_breakpoint(BreakpointSpec {
+            space: "ram".into(),
+            address: 3,
+            source: None,
+            enabled: true,
+        })
+        .unwrap();
+    let stepped = created.owner.step_cycles(20).unwrap();
+    assert_eq!(created.owner.read_cpu().unwrap().pc, 3);
+    assert_eq!(stepped.cycles, 3);
+    manager.shutdown();
+}
+
+#[test]
+fn halted_run_stops_before_a_breakpoint() {
+    let manager = manager(FakeConfig {
+        start_halted: true,
+        halted_cycles_execute: true,
+        ..FakeConfig::default()
+    });
+    let created = create(&manager, settings());
+    created
+        .owner
+        .set_breakpoint(BreakpointSpec {
+            space: "ram".into(),
+            address: 3,
+            source: None,
+            enabled: true,
+        })
+        .unwrap();
+    let run = created
+        .owner
+        .run_until_breakpoint(ExecutionBudget {
+            max_instructions: Some(100),
+            max_cycles: Some(100),
+            max_frames: Some(100),
+        })
+        .unwrap();
+    assert_eq!(run.reason, StopReason::Breakpoint);
+    assert_eq!(run.pc, 3);
+    manager.shutdown();
+}
+
+#[test]
+fn halted_background_stops_at_a_breakpoint() {
+    let manager = manager(FakeConfig {
+        start_halted: true,
+        halted_cycles_execute: true,
+        ..FakeConfig::default()
+    });
+    let mut settings = settings();
+    settings.clock_mode = ClockMode::Unrestricted;
+    let created = create(&manager, settings);
+    created
+        .owner
+        .set_breakpoint(BreakpointSpec {
+            space: "ram".into(),
+            address: 4,
+            source: None,
+            enabled: true,
+        })
+        .unwrap();
+    created.owner.start().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut paused_at_breakpoint = false;
+    while Instant::now() < deadline {
+        let info = created.observer.session_info().unwrap();
+        let pc = created.owner.read_cpu().unwrap().pc;
+        if info.state == SessionState::Paused && pc == 4 {
+            paused_at_breakpoint = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        paused_at_breakpoint,
+        "background halt ran past the breakpoint: state={:?} pc={}",
+        created.observer.session_info().unwrap().state,
+        created.owner.read_cpu().unwrap().pc
+    );
+    manager.shutdown();
+}
+
+#[test]
+fn terminate_releases_the_worker() {
+    let manager = manager(FakeConfig::default());
+    let created = create(&manager, settings());
+    assert_eq!(manager.worker_count(), 1);
+    created.admin.terminate().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while manager.worker_count() != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(manager.worker_count(), 0);
+    assert!(matches!(
+        created.observer.read_cpu(),
+        Err(SessionError::SessionTerminated { .. })
+    ));
     manager.shutdown();
 }
 

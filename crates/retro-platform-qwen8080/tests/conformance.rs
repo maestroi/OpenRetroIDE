@@ -238,6 +238,88 @@ fn spectrum_48k_renders_rgb_framebuffer_and_memory() {
 }
 
 #[test]
+fn spectrum_halt_still_reaches_the_frame_interrupt() {
+    let adapter = Qwen8080Adapter;
+    let mut session = adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("zx-spectrum"),
+            machine_config: MachineConfigId::new("zx-spectrum-48k"),
+            architecture: ArchitectureId::new("z80"),
+            backend: BackendId::new("qwen8080"),
+            program: ProgramImage {
+                name: "halt.bin".into(),
+                bytes: vec![0xFB, 0x76], // EI; HALT
+                entry: Some(0x8000),
+                sha256: None,
+            },
+        })
+        .unwrap();
+    let mut steps = 0;
+    while !session.execution().unwrap().state().halted && steps < 8 {
+        session.execution().unwrap().step_instruction().unwrap();
+        steps += 1;
+    }
+    assert!(session.execution().unwrap().state().halted, "steps={steps}");
+    let before = session.execution().unwrap().state().position.clone();
+    let delta = session.execution().unwrap().step_frames(1).unwrap();
+    assert!(delta.frames >= 1, "frame did not advance: {delta:?}");
+    assert!(
+        delta.cycles > before.virtual_cycles
+            || delta.position.virtual_cycles > before.virtual_cycles
+    );
+    assert!(
+        !session.execution().unwrap().state().halted,
+        "frame interrupt did not wake the halted CPU"
+    );
+}
+
+#[test]
+fn spectrum_instruction_steps_advance_frames_and_skip_unchanged_redraws() {
+    let adapter = Qwen8080Adapter;
+    let mut session = adapter
+        .create_session(&BackendCreateRequest {
+            platform: PlatformId::new("zx-spectrum"),
+            machine_config: MachineConfigId::new("zx-spectrum-48k"),
+            architecture: ArchitectureId::new("z80"),
+            backend: BackendId::new("qwen8080"),
+            program: ProgramImage {
+                name: "border.bin".into(),
+                bytes: vec![0x18, 0xFE], // JR $
+                entry: Some(0x8000),
+                sha256: None,
+            },
+        })
+        .unwrap();
+    let mut steps = 0u32;
+    while session.execution().unwrap().state().position.virtual_cycles < 69_888 && steps < 20_000 {
+        session.execution().unwrap().step_instruction().unwrap();
+        steps += 1;
+    }
+    let position = session.execution().unwrap().state().position.clone();
+    assert!(
+        position.frames >= 1,
+        "instruction stepping never counted a frame: {position:?} after {steps} steps"
+    );
+
+    let display = session.display().unwrap();
+    let _ = display.take_framebuffer_update();
+    let revision = display.framebuffer().unwrap().metadata.revision;
+    let started = std::time::Instant::now();
+    for _ in 0..2_000 {
+        assert!(
+            display.take_framebuffer_update().is_none(),
+            "an unchanged Spectrum frame was redrawn"
+        );
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(250),
+        "unchanged Spectrum redraws took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(display.framebuffer().unwrap().metadata.revision, revision);
+}
+
+#[test]
 fn z80_architecture_disassembles_indexed_instructions() {
     let arch = Z80Architecture;
     let ins = arch

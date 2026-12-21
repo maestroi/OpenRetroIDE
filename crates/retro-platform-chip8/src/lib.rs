@@ -616,7 +616,12 @@ impl CpuInspection for Chip8Session {
         if let Some(hex) = key.strip_prefix('v') {
             if hex.len() == 1 {
                 if let Ok(idx) = usize::from_str_radix(hex, 16) {
-                    if idx < 16 && value <= 0xFF {
+                    if idx < 16 {
+                        if value > 0xFF {
+                            return Err(SessionError::InvalidRequest {
+                                message: format!("register {id} value out of 8-bit range"),
+                            });
+                        }
                         self.cpu.v[idx] = value as u8;
                         return Ok(());
                     }

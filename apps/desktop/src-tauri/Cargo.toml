@@ -19,5 +19,6 @@ retro-engine = { path = "../../../crates/retro-engine" }
 retro-backends = { path = "../../../crates/retro-backends" }
 retro-daemon = { path = "../../../crates/retro-daemon" }
 retro-project = { path = "../../../crates/retro-project" }
+retro-platform = { path = "../../../crates/retro-platform" }
 
 [workspace]

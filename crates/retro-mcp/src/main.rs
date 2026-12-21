@@ -719,9 +719,11 @@ impl Server {
                 } else if let Some(arr) = args.get("bytes").and_then(|v| v.as_array()) {
                     arr.iter()
                         .map(|v| {
-                            v.as_u64()
-                                .map(|x| x as u8)
-                                .ok_or_else(|| "bad byte".to_string())
+                            let x = v.as_u64().ok_or_else(|| "bad byte".to_string())?;
+                            if x > 255 {
+                                return Err(format!("byte value {x} is outside 0..=255"));
+                            }
+                            Ok(x as u8)
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
